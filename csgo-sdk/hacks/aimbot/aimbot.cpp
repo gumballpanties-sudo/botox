@@ -744,6 +744,9 @@ namespace
 	/* crosshair-nearest box and the box the lock holds keep it unless another lands this much more ( head taps, no head <-> chest flick ) */
 	constexpr float k_hc_keep       = 0.1f;
 	constexpr int k_hc_candidates   = 12;
+	/* grimv5 target_candidate_grace / target_death_event_grace, s */
+	constexpr float k_lock_grace      = 0.15f;
+	constexpr float k_lock_death_wait = 0.10f;
 	float g_dbg_hc = 1.f, g_dbg_cone = 0.f;
 
 	struct target_t {
@@ -897,12 +900,54 @@ float n_aimbot::impl_t::active_fov( )
 void n_aimbot::impl_t::on_level_init( )
 {
     s_lumia_smoothing={};m_lock_index=0;m_lock_handle=0;m_cam_stamp=0.f;
+	m_lock_missing = -1.f;
+	m_switch_block = m_recent_until = 0.f;
+	m_recent_index = 0;
 	m_air_wait_cmd = m_air_wait_ticks = m_air_prev_input = m_air_select = 0;
 	m_ns_sent_on   = false;
 	m_ns_last_send = 0.f;
 
 	m_ns_window_end = 0.f;
 	nospread_apply( false );
+}
+
+void n_aimbot::impl_t::release_lock( const float now )
+{
+	if ( m_lock_index ) {
+		m_recent_index = m_lock_index;
+		m_recent_until = now + 1.f;
+	}
+
+	m_lock_index   = 0;
+	m_lock_handle  = 0;
+	m_lock_missing = -1.f;
+}
+
+void n_aimbot::impl_t::on_player_death( const int victim_index, const bool killed_by_local )
+{
+	if ( victim_index <= 0 || !g_interfaces.m_global_vars_base )
+		return;
+
+	const float now = g_interfaces.m_global_vars_base->m_real_time;
+	const float delay = std::clamp( GET_VARIABLE( g_variables.m_aimbot_switch_delay, float ), 0.f, 1.f );
+
+	if ( victim_index == m_lock_index ) {
+		release_lock( now );
+		m_recent_index = 0;
+
+		if ( killed_by_local )
+			m_switch_block = now + delay;
+		return;
+	}
+
+	/* late event for a lock already freed: a newer lock is never dropped by it */
+	if ( victim_index != m_recent_index || now > m_recent_until )
+		return;
+
+	m_recent_index = 0;
+
+	if ( killed_by_local && !m_lock_index )
+		m_switch_block = now + delay;
 }
 
 void n_aimbot::impl_t::nospread_apply( const bool on )
@@ -1311,10 +1356,15 @@ void n_aimbot::impl_t::on_create_move_post( )
     const bool consecutive=weapon&&previous.weapon==weapon->get_ref_ehandle()&&previous.command+1==g_ctx.m_cmd->m_command_number;
     c_angle camera{};g_interfaces.m_engine_client->get_view_angles(camera);
     aim_settings_t settings{};const bool allowed=can_aimbot();
+    // grimv5 target lock: kept while aim is on, freed when invalid; the lock seen dead waits 0.1 s for player_death ( own kill = switch delay )
+    const float now=globals?globals->m_real_time:0.f;
     auto* locked=m_lock_index?g_interfaces.m_client_entity_list->get<c_base_entity>(m_lock_index):nullptr;
-    if(locked&&locked->get_ref_ehandle()!=m_lock_handle){m_lock_index=0;locked=nullptr;}
-    const bool hold=allowed&&locked&&GET_VARIABLE(g_variables.m_aimbot_no_switch,bool)&&locked->is_valid_aim_target()&&
-        !locked->has_immunity()&&player_list_aim_allowed(m_lock_index);
+    if(!allowed||(m_lock_index&&(!locked||locked->get_ref_ehandle()!=m_lock_handle))){locked=nullptr;release_lock(now);}
+    if(locked&&!(locked->is_valid_aim_target()&&!locked->has_immunity()&&player_list_aim_allowed(m_lock_index))){
+        if(!locked->is_alive())m_switch_block=std::max(m_switch_block,now+k_lock_death_wait);
+        locked=nullptr;release_lock(now);
+    }
+    const bool no_switch=GET_VARIABLE(g_variables.m_aimbot_no_switch,bool);
 	const auto find_target = [ & ]( ) -> target_t {
 		if ( !allowed ) {
 			dbg_gate( "off" );
@@ -1372,28 +1422,60 @@ void n_aimbot::impl_t::on_create_move_post( )
 		g_dbg_cone  = scan.m_cone.m_inaccuracy + scan.m_cone.m_spread;
 		g_dbg_players = g_dbg_valid = g_dbg_immune = g_dbg_nobones = g_dbg_void = 0;
 
-		const auto scan_all = [ & ]( ) {
-			target_t found{ };
-			if ( m_lock_index && (hold||scan.m_sticky) ) {
-				scan.m_only = m_lock_index;
-				found       = scan_targets( scan );
-				scan.m_only = 0;
+		/* m_lock_index set = only the lock is scanned */
+		const bool live0 = scan.m_live, records0 = scan.m_records;
+		const auto scan_chain = [ & ]( ) {
+			scan.m_live    = live0;
+			scan.m_records = records0;
+			scan.m_only    = m_lock_index;
+
+			target_t found = scan_targets( scan );
+
+			if ( !found.m_entity && backtrack && !records0 ) {
+				scan.m_live    = false;
+				scan.m_records = true;
+				found          = scan_targets( scan );
 			}
-			return found.m_entity || hold ? found : scan_targets( scan );
+
+			if ( !found.m_entity && !live_ok && g_lagcomp.is_hosting( ) ) {
+				scan.m_live    = true;
+				scan.m_records = false;
+				found          = scan_targets( scan );
+			}
+
+			scan.m_only = 0;
+			return found;
 		};
 
-		target_t found = scan_all( );
+		target_t found{ };
+		if ( m_lock_index ) {
+			found = scan_chain( );
 
-		if ( !found.m_entity && backtrack && !scan.m_records ) {
-			scan.m_live    = false;
-			scan.m_records = true;
-			found          = scan_all( );
+			if ( found.m_entity )
+				m_lock_missing = -1.f;
+			else {
+				/* lock hidden / out of fov: hold off k_lock_grace, then free it and pick again this tick. no switching = never free */
+				if ( m_lock_missing < 0.f )
+					m_lock_missing = now;
+
+				if ( no_switch || now - m_lock_missing < k_lock_grace ) {
+					g_ctx.m_record = nullptr;
+					dbg_gate( "lockwait" );
+					return { };
+				}
+
+				release_lock( now );
+			}
 		}
 
-		if ( !found.m_entity && !live_ok && g_lagcomp.is_hosting( ) ) {
-			scan.m_live    = true;
-			scan.m_records = false;
-			found          = scan_all( );
+		if ( !found.m_entity ) {
+			if ( now < m_switch_block ) {
+				g_ctx.m_record = nullptr;
+				dbg_gate( "switchdelay" );
+				return { };
+			}
+
+			found = scan_chain( );
 		}
 
 		g_ctx.m_record = found.m_record;
@@ -1413,8 +1495,7 @@ void n_aimbot::impl_t::on_create_move_post( )
     if(target.m_entity&&!can_aimbot())target={};
     const bool aiming=target.m_entity!=nullptr;
     const bool held=air_wait(weapon,aiming);
-    if(aiming){m_lock_index=target.m_entity->get_index();m_lock_handle=target.m_entity->get_ref_ehandle();m_target_hitbox=target.m_hitbox;}
-    else if(!hold){m_lock_index=0;m_lock_handle=0;}
+    if(aiming){m_lock_index=target.m_entity->get_index();m_lock_handle=target.m_entity->get_ref_ehandle();m_target_hitbox=target.m_hitbox;m_lock_missing=-1.f;}
     m_rcs_aim_burst|=aiming;
     const float strength=m_rcs_stale_punch?0.f:(aiming?settings.m_rcs:rcs_strength(true));
     const auto want=rcs_offset(strength,m_rcs_shots);

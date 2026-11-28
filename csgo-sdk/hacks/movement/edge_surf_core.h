@@ -403,15 +403,24 @@ namespace n_es
 		float gts[ 16 ];
 		const bool axial = fabsf( e.n.x ) > 0.9999f || fabsf( e.n.y ) > 0.9999f;
 		int ng           = 0;
-		/* a prop pins over the top then out: those first. the box beside gaps where a brush read it, else two beside draws */
-		if ( e.prop )
+		/* a prop pins over the top then out: those first. the box beside gaps where a brush read it, else two beside draws. over the top offsets
+		   scale with one tick's press reach ( a dt^2 ): 128 tick reaches 1/4 of 64's ( ducked 0.062u ), the 64 tick list was out of reach there
+		   ( log 11-28 mirage bench 128t: -0.12 / -0.25 / -0.4 all got -0.06, lab prop 128t 0..19 / 64 caught ) */
+		const float ot = ( 64.f * w.dt ) * ( 64.f * w.dt );
+		if ( e.prop ) {
 			for ( const float o : { -0.12f, -0.05f, -0.25f, -0.4f } )
-				gts[ ng++ ] = o;
+				gts[ ng++ ] = o * ot;
+			/* then the 64 tick offsets ( a run-in already closing reaches them: lab 128t diagonal props ) */
+			if ( ot < 1.f )
+				for ( const float o : { -0.12f, -0.05f, -0.25f, -0.4f } )
+					gts[ ng++ ] = o;
+		}
 		if ( e.brush )
 			ng += arrival_gaps( f0x, u, axial, gts + ng );
 		else
 			for ( const float o : { 2.f * u, 4e-3f } )
 				gts[ ng++ ] = o;
+		/* a brush's over the top tail stays unscaled: lab 128t diagonal brush rows lost 1-2 first catches scaled */
 		if ( !e.prop )
 			for ( const float o : { -0.12f, -0.05f, -0.25f } )
 				gts[ ng++ ] = o;
@@ -452,7 +461,7 @@ namespace n_es
 
 	/* highest flat top 0.5u inside the face under the hull at p: axial = a strip over the hull's side, diagonal = the hull corner that meets it */
 	template < class W >
-	bool top_at( W& w, const edge_t& e, const hull_t& h, const v3& p, const float z_hi, const float z_lo, float& top )
+	bool top_at( W& w, const edge_t& e, const hull_t& h, const v3& p, const float z_hi, const float z_lo, float& top, hit_t* hit_out = nullptr )
 	{
 		const bool ax = fabsf( e.n.x ) > 0.9999f, ay = fabsf( e.n.y ) > 0.9999f;
 		const v3 corner = mk( e.n.x > 0.f ? h.mins.x : h.maxs.x, e.n.y > 0.f ? h.mins.y : h.maxs.y, 0.f );
@@ -469,6 +478,8 @@ namespace n_es
 				return false;
 		}
 		top = t.n.z >= 0.99999f ? t.d / t.n.z : t.end.z - k_eps;
+		if ( hit_out )
+			*hit_out = t;
 		return true;
 	}
 
@@ -568,7 +579,13 @@ namespace n_es
 			/* an entity box ( neither ) reads both: every arrival kind is flown, the sims pick */
 			e.prop  = !t.world;
 			e.brush = !t.vp;
-			bool ok = top_at( w, e, h, s.o, s.o.z + 1.f, z_lo, e.top ) || top_at( w, e, h, t.end, s.o.z + 1.f, z_lo, e.top );
+			hit_t th;
+			bool ok = top_at( w, e, h, s.o, s.o.z + 1.f, z_lo, e.top, &th ) || top_at( w, e, h, t.end, s.o.z + 1.f, z_lo, e.top, &th );
+			/* the feet cross the TOP: a vphysics top on a flush brush face ( nuke roof trim 2313 on brush 5987: face -240..-228 brush, top -224 prop,
+			   world won the face tie ) flies the prop arrivals too ( log 11-28: 5 / 5 box arrivals pin=0 ). brush kept: a flush top reads either
+			   way ( lab mix: clearing it lost box catches ) */
+			if ( ok && th.vp )
+				e.prop = true;
 			if ( ok ) {
 				/* a face a hair off vertical ( vphysics ): its plane at the top's height. a floor 2u beside the top = nothing to eb off ( displacement
 				   triangle box sides on terrain ): never a candidate, no guide, no hold */
@@ -623,6 +640,9 @@ namespace n_es
 		float range = 96.f, reach = 6.f, turn = 0.f;
 		bool takeover = false; /* edgebug's option: only a pin START we never sent ( an eb end ) or our own chain */
 		bool eb_guide = false; /* edgebug's guide: one pin then the drop ( no ride, no lift ), never holds off or brakes ( H / V ) */
+		/* "avoid speed loss": a pin costing over half your speed sits out unless your keys ( wx, wy: world wish off raw forward / side ) push at it */
+		bool avoid_loss = false;
+		float wx = 0.f, wy = 0.f;
 	};
 	struct out_t {
 		bool own = false, pin = false;
@@ -852,6 +872,14 @@ namespace n_es
 		}
 		/* owned / flyable, then the ledge you land on unless braked ( beside closing ), then the least speed lost: within 2 u/s of the class's
 		   least = a tie ( one band, no chain ), then the nearest. a top you are over ( you land on it first ) and a ride stay in the band: k decides */
+		/* avoid speed loss ( user 11-28: a perpendicular ledge right under you stopped all your speed ): heading > 60 deg off the face line = the pin
+		   kills over half your speed, out unless already ours / riding or your keys push at that face ( >= 1/4 of your wish toward it ) */
+		if ( in.avoid_loss && vxy > 50.f ) {
+			const float wl = sqrtf( in.wx * in.wx + in.wy * in.wy );
+			for ( int i = 0; i < nc; ++i )
+				if ( ok[ i ] && !ev[ i ].mine && !ev[ i ].riding && ev[ i ].loss > 0.5f * vxy && !( wl > 1.f && -( in.wx * c[ i ].n.x + in.wy * c[ i ].n.y ) >= 0.25f * wl ) )
+					ok[ i ] = false;
+		}
 		/* a ledge that ends before you get there sits out ( picked only when nothing else is there: hands off, why=e ) */
 		bool live = false;
 		for ( int i = 0; i < nc; ++i )
@@ -968,14 +996,19 @@ namespace n_es
 				return own( 'C', mv, true );
 			/* standing: an air duck lifts the feet 9 ( FinishDuck ), the fall back is a second arrival. the sim says if the engine lets the duck in.
 			   never on a prop: the 9u fall back steps < 2u, its over the top pin needs more */
-			if ( !in.eb_guide && !s.duck && !vphys( f ) && w.sims_left( ) > 0 ) {
-				const mv_t up = press( w, f, e.cl, 0.f, true );
-				w.reset( );
-				const st_t e1   = w.sim( up );
+			/* closing 0 first, then 1..3 ulps out ( the drop's freeze steps ): a diagonal pin leaves the hull corner on the plane ( gap -8e-6 ), the
+			   lift there reads over the top. lab 135 deg stand 39 -> 2nd pins */
+			if ( !in.eb_guide && !s.duck && !vphys( f ) ) {
 				const hull_t hd = w.hull( true );
-				int k1          = -1;
-				float f1        = 0.f;
-				if ( e1.walk && !e1.ground && e1.duck && e1.o.z > s.o.z + 8.f && crossing( f.top, e1.o.z, e1.v.z, hd.maxs.z * 0.5f, w.pin, w.dt, k1, f1 ) && k1 >= 2 ) {
+				/* a refused duck / no crossing reads the same every j: stop there. steps keep one sim for the drop ( its freeze check ) */
+				for ( int j = 0; j <= 3 && w.sims_left( ) > ( j ? 1 : 0 ); ++j ) {
+					const mv_t up = press( w, f, e.cl, -e.u * static_cast< float >( j ) / w.dt, true );
+					w.reset( );
+					const st_t e1 = w.sim( up );
+					int k1        = -1;
+					float f1      = 0.f;
+					if ( !( e1.walk && !e1.ground && e1.duck && e1.o.z > s.o.z + 8.f && crossing( f.top, e1.o.z, e1.v.z, hd.maxs.z * 0.5f, w.pin, w.dt, k1, f1 ) && k1 >= 2 ) )
+						break;
 					const float g1 = gap( f, e1.o, hd );
 					const es_guide_t gd = es_guide( g1 - e.hs, g1, -e.hs, closing( f, e1.v ), vxy, k1, w.k_acc * w.max_speed * k_duck_crop, in.turn, in.reach, true, true, w.dt );
 					if ( g1 > 0.f && gd.act != 'F' )

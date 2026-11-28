@@ -17,6 +17,7 @@
 #include "../../hacks/misc/misc.h"
 #include "../../hacks/misc/air_wings.h"
 #include "../../hacks/skins/skins.h"
+#include "../../hacks/aimbot/aimbot.h"
 #include "../../utilities/console/console.h"
 
 #include <algorithm>
@@ -114,6 +115,7 @@ bool __fastcall n_detoured_functions::fire_event_intern( void* ecx, void* edx, g
 			const int local_id    = g_interfaces.m_engine_client->get_local_player( );
 
 			g_players.god_on_hurt( victim_id );
+			g_aimbot.on_player_death( victim_id, attacker_id == local_id && attacker_id != victim_id );
 
 			/* dead = create_move skips the recorder: end recording + clip session here, not on respawn */
 			if ( victim_id == local_id )

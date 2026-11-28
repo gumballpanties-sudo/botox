@@ -10,6 +10,7 @@
 #include "hacks/web/webview2host.h"
 #include "utilities/perf/perf_watch.h"
 #include "utilities/memory/va_ballast.h"
+#include "utilities/memory/va_watch.h"
 
 #include <atomic>
 #include <cstdarg> // crash witness line builder
@@ -199,6 +200,8 @@ static void crash_append_address_space( )
 	              largest >> 20, priv >> 20, reserved >> 20, mapped >> 20, image >> 20 );
 	/* ballast 0/3 = rescues ran out, 3/3 = the ask never reached the NtAllocateVirtualMemory detour ( or no hook ) */
 	crash_append( " ballast=%d/%d rescues=%ld", n_va_ballast::left( ), n_va_ballast::k_chunks, n_va_ballast::g_rescues.load( ) );
+	/* watch level 0 at death = sample missed it ( jump in < 1 s, or end_scene stopped ) */
+	crash_append( " watch=%d", n_va_watch::level( ) );
 	/* game capture frame buffers live in csgo's address space ( mapped ~+100 mb ) */
 	if ( GetModuleHandleA( "DiscordHook.dll" ) )
 		crash_append( " capture=discord" );

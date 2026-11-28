@@ -310,6 +310,8 @@ namespace n_variables
 		ADD_VARIABLE( int, m_aimbot_air_wait, 0 );
 		ADD_VARIABLE( bool, m_aimbot_camlock, false );
 		ADD_VARIABLE( bool, m_aimbot_no_switch, false );
+		/* s with no new target after your kill ( grimv5 target_switch_delay ) */
+		ADD_VARIABLE( float, m_aimbot_switch_delay, 0.25f );
 		ADD_VARIABLE( bool, m_aimbot_target_team, false );
 		ADD_VARIABLE( bool, m_zeusbug, false );
 		ADD_VARIABLE( bool, m_zeusbug_swapback, true );
@@ -1498,6 +1500,7 @@ namespace n_variables
 		ADD_VARIABLE( float, m_edge_surf_range, 96.f );
 		ADD_VARIABLE( float, m_edge_surf_reach, 6.f );
 		ADD_VARIABLE( float, m_edge_surf_delta_strafe, 0.f );
+		ADD_VARIABLE( bool, m_edge_surf_avoid_loss, false );
 		ADD_VARIABLE( bool, m_edge_surf_visualize, false );
 		ADD_VARIABLE( c_color, m_edge_surf_visualize_color, c_color( 120, 230, 255, 255 ) );
 		ADD_VARIABLE( bool, m_fix_air_stucks, false );
@@ -1562,6 +1565,7 @@ namespace n_variables
 		ADD_VARIABLE( key_bind_t, m_air_align_point_key, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( float, m_air_align_delta_strafe, 5.f );
 		ADD_VARIABLE( float, m_air_align_reach, 8.f );
+		ADD_VARIABLE( bool, m_air_align_ps_length, true );
 		/* one key per point list, so bounce candidates don't steal ps
 		   presses. migrated from the bounce key on load */
 		ADD_VARIABLE( key_bind_t, m_pixel_surf_assist_point_key, key_bind_t( 0, 1 ) );
@@ -1784,6 +1788,14 @@ namespace n_variables
 		ADD_VARIABLE( c_color, m_velocity_graph_text_color, c_color( 255, 255, 255, 255 ) );
 		ADD_VARIABLE( float, m_velocity_graph_text_scale, 0.75f );
 		ADD_VARIABLE( bool, m_velocity_graph_text_shadow, true );
+
+		ADD_VARIABLE( bool, m_units_indicator, false );
+		ADD_VARIABLE( bool, m_units_indicator_vertical, false );
+		ADD_VARIABLE( c_color, m_units_indicator_color, c_color( 180, 130, 255, 255 ) );
+		ADD_VARIABLE( bool, m_units_indicator_shadow, true );
+		ADD_VARIABLE( float, m_units_indicator_scale, 1.f );
+		ADD_VARIABLE( int, m_units_indicator_padding, 95 );
+		ADD_VARIABLE( float, m_units_indicator_stay, 3.f );
 
 		ADD_VARIABLE( bool, m_net_graph, false );
 		ADD_VARIABLE_VECTOR( bool, 11, m_net_graph_items, true );

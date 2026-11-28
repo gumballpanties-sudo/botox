@@ -115,9 +115,9 @@ namespace n_tick
 
 	public:
 		/* share < 1 = leave the rest of the cmd clock to a later search ( as clarity vs lumi ); own_clock = the full fraction, no cmd
-		   clock cap ( one rare tick that must not be cut, as pinned START ) */
+		   clock cap ( one rare tick that must not be cut, as pinned START ); extra_s = seconds past the cmd clock cap ( eb @128 ) */
 		void start( const float fraction, const float interval_override = 0.f, const e_search id = search_none, const float share = 1.f,
-		            const bool own_clock = false )
+		            const bool own_clock = false, const float extra_s = 0.f )
 		{
 			m_freq  = qpc_freq( );
 			m_start = now( );
@@ -139,6 +139,8 @@ namespace n_tick
 			}
 			if ( share < 1.f )
 				left = static_cast< long long >( static_cast< double >( left ) * static_cast< double >( std::clamp( share, 0.05f, 1.f ) ) );
+			if ( extra_s > 0.f && s_cmd_clock_live )
+				left += static_cast< long long >( static_cast< double >( m_freq ) * static_cast< double >( extra_s ) );
 			if ( m_span > left )
 				m_span = left;
 		}

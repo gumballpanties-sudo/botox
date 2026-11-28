@@ -550,6 +550,7 @@ bool aa_seek_tick = false;
 /* edge_surf.cpp: an edge surf feet approach owned the last cmd */
 bool edge_surf_latched( const c_user_cmd* cmd );
 extern bool g_air_align_aa_off;
+extern bool g_air_align_tb;
 
 void n_movement::impl_t::auto_align( c_user_cmd* cmd )
 {
@@ -702,7 +703,8 @@ void n_movement::impl_t::auto_align_botox( c_user_cmd* cmd )
 
 	/* tb key held: tb's ladder / park run after us with flips + lookahead. lab 4 maps x 64/128: our pushes under tb cost
 	   inferno64 rides 749 -> 668, hands off = tb alone everywhere. wall_detected stays set for pixel_surf */
-	if ( GET_VARIABLE( g_variables.m_texture_bug, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_key, key_bind_t ) ) ) {
+	if ( ( GET_VARIABLE( g_variables.m_texture_bug, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_key, key_bind_t ) ) ) ||
+	     g_air_align_tb ) {
 		warm_tick = -1;
 		aa_flush_drop( );
 		aa_outs[ aa_out_tb ]++;

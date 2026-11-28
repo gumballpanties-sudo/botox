@@ -29,6 +29,17 @@ namespace n_va_ballast
 	inline std::atomic< bool > g_last_ok{ false };
 	inline std::atomic< unsigned long > g_rearm_thread{ 0 }; // its own reserve must not be "rescued" with a chunk
 
+	/* who asked, last failed reserve ( 11-28 mid-game 48,000,000 byte asks ate all 3 chunks, owner unknown ). ebp walk, no alloc.
+	   ponytail: two threads failing at once can mix frames, rare + diag only */
+	constexpr int k_ask_frames = 16;
+	inline void* g_ask_stack[ k_ask_frames ]{ };
+	inline std::atomic< int > g_ask_frames{ 0 };
+
+	inline void note_asker( )
+	{
+		g_ask_frames.store( RtlCaptureStackBackTrace( 1, k_ask_frames, g_ask_stack, nullptr ), std::memory_order_release );
+	}
+
 	inline void reserve( )
 	{
 		for ( auto& chunk : g_chunks )

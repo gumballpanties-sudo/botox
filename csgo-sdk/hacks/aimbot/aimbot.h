@@ -36,6 +36,9 @@ namespace n_aimbot
 
 		void on_level_init( );
 
+		/* player_death: frees the lock, own kill = switch delay ( grimv5 on_player_death ) */
+		void on_player_death( int victim_index, bool killed_by_local );
+
 		float active_fov( );
 
 		/* g_ctx.m_cmd lets a bullet out ( semi-auto held = no ); non-guns = attack held */
@@ -80,6 +83,12 @@ namespace n_aimbot
 		int m_target_hitbox  = 0;
 		int m_lock_index     = 0;
 		unsigned int m_lock_handle=0;
+
+		/* grimv5 lock: real_time lock first went unseen ( -1 = seen ), no new target before m_switch_block,
+		   a freed lock keeps its index till m_recent_until so a late player_death ( tap released ) still finds it */
+		float m_lock_missing = -1.f, m_switch_block = 0.f, m_recent_until = 0.f;
+		int m_recent_index = 0;
+		void release_lock( float now );
 
 		/* camlock aim from the last tick ( rcs comp in ), stamp = real_time, 0 = no glide */
 		float m_cam_pitch = 0.f, m_cam_yaw = 0.f, m_cam_smooth = 1.f, m_cam_stamp = 0.f;

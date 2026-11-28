@@ -15,6 +15,7 @@
 #include "../movement/edge_catch.h"
 #include "../movement/movement.h"
 #include "../misc/misc.h"
+#include "../menu/menu.h"
 #include "../misc/particle_shapes.h"
 #include "../aimbot/aimbot.h"
 #include "../lagcomp/lagcomp.h"
@@ -43,6 +44,9 @@ void n_indicators::impl_t::on_paint_traverse( )
 		this->stamina( on_ground );
 
 	this->velocity_graph( on_ground );
+
+	if ( GET_VARIABLE( g_variables.m_units_indicator, bool ) )
+		this->units( );
 
 	if ( GET_VARIABLE( g_variables.m_key_indicators_enable, bool ) )
 		this->keybind_indicators( );
@@ -3111,6 +3115,37 @@ void n_indicators::impl_t::stamina( const bool on_ground )
 	}
 
 	this->m_indicator_data.m_last_on_ground_stamina = on_ground;
+}
+
+/* grimv5 units indicator, last landed jump ( g_movement.units_track ). full alpha while the menu is open, for placing */
+void n_indicators::impl_t::units( )
+{
+	const auto& d = g_movement.m_units_data;
+	float alpha   = 1.f;
+	if ( !g_menu.m_opened ) {
+		if ( d.m_time < 0.f )
+			return;
+		const float age = g_interfaces.m_global_vars_base->m_real_time - d.m_time;
+		alpha           = std::clamp( ( GET_VARIABLE( g_variables.m_units_indicator_stay, float ) + 0.5f - age ) / 0.5f, 0.f, 1.f );
+		if ( alpha <= 0.f )
+			return;
+	}
+
+	float fs        = 0.f;
+	ImFont* const f = g_render.indicator_font( GET_VARIABLE( g_variables.m_units_indicator_scale, float ), fs );
+	if ( !f )
+		return;
+
+	const std::string text = GET_VARIABLE( g_variables.m_units_indicator_vertical, bool ) && std::fabs( d.m_vert ) >= 1.f
+	                             ? std::format( "{:.0f} Units ({:+.0f} Vert)", d.m_units, d.m_vert )
+	                             : std::format( "{:.0f} Units", d.m_units );
+
+	const c_color& c  = GET_VARIABLE( g_variables.m_units_indicator_color, c_color );
+	const float w     = f->CalcTextSizeA( fs, FLT_MAX, 0.f, text.c_str( ) ).x;
+	const c_vector_2d at( std::round( ( g_ctx.m_width - w ) * 0.5f ),
+	                      g_ctx.m_height - static_cast< float >( GET_VARIABLE( g_variables.m_units_indicator_padding, int ) ) );
+	push_label( f, fs, at, text, c.get_u32( alpha ), shadow_u32( c_color( 0.f, 0.f, 0.f, 1.f ), alpha * c.base< e_color_type::color_type_a >( ) ),
+	            shadow_opts_t{ GET_VARIABLE( g_variables.m_units_indicator_shadow, bool ), 0.f } );
 }
 
 struct graph_sample_t {

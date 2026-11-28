@@ -21,9 +21,12 @@
 #include "../../hacks/visuals/screen/resolution_spoof.h"
 #include "../../hacks/web/websurface.h"
 #include "../../utilities/memory/va_ballast.h"
+#include "../../utilities/memory/va_watch.h"
 #include "../../utilities/perf/perf_watch.h"
 #include "../hooks.h"
 #include "flash_probe.h"
+
+extern void botox_dbg_log( const char* fmt, ... );
 
 void n_detoured_functions::draw_overlay_frame( IDirect3DDevice9* device )
 {
@@ -157,15 +160,48 @@ long n_detoured_functions::overlay_end_scene( IDirect3DDevice9* device, long( __
 	static long s_rescues_seen = 0;
 	if ( const long rescues = n_va_ballast::g_rescues.load( std::memory_order_acquire ); rescues != s_rescues_seen ) {
 		s_rescues_seen = rescues;
-		/* game capture maps its frame buffers into csgo: ~150-175 mb of the 4 gb ( 11-21 dumps ) */
-		const char* const capture = GetModuleHandleA( "DiscordHook.dll" )       ? " - discord overlay is in the game, turn it off"
-		                            : GetModuleHandleA( "graphics-hook32.dll" ) ? " - obs game capture is in the game, use display capture"
-		                            : GetModuleHandleA( "nvspcap.dll" )         ? " - nvidia overlay is in the game, turn it off"
-		                                                                        : "";
 		g_console.print< n_console::log_level::WARNING >(
 			std::format( "OOM: address space full, gave back ballast ( {}/{} left ), ask {} kb {}{}", n_va_ballast::left( ), n_va_ballast::k_chunks,
-		                 n_va_ballast::g_last_ask.load( ) >> 10, n_va_ballast::g_last_ok.load( ) ? "fit" : "still failed", capture )
+		                 n_va_ballast::g_last_ask.load( ) >> 10, n_va_ballast::g_last_ok.load( ) ? "fit" : "still failed", n_va_watch::overlay_hint( ) )
 				.c_str( ) );
+
+		/* who asked: module+offset per frame. no loader name = manual mapped = botox */
+		std::string asker;
+		const int frames = n_va_ballast::g_ask_frames.load( std::memory_order_acquire );
+		for ( int i = 0; i < frames; ++i ) {
+			const auto address = reinterpret_cast< std::uintptr_t >( n_va_ballast::g_ask_stack[ i ] );
+			MEMORY_BASIC_INFORMATION region{ };
+			char path[ MAX_PATH ] = "?";
+			if ( VirtualQuery( n_va_ballast::g_ask_stack[ i ], &region, sizeof( region ) ) && region.Type == MEM_IMAGE &&
+			     !GetModuleFileNameA( static_cast< HMODULE >( region.AllocationBase ), path, sizeof( path ) ) )
+				strcpy_s( path, "botox" );
+			const char* const name = strrchr( path, '\\' );
+			asker += std::format( " {}+0x{:x}", name ? name + 1 : path, address - reinterpret_cast< std::uintptr_t >( region.AllocationBase ) );
+		}
+		botox_dbg_log( "OOM ask %u kb from:%s", static_cast< unsigned >( n_va_ballast::g_last_ask.load( ) >> 10 ), asker.c_str( ) );
+	}
+
+	/* pressure before the oom: warn on each level change, botox's big asks read n_va_watch::level / room_for */
+	static unsigned long long s_va_next = 0ull;
+	static int s_va_level              = n_va_watch::level_ok;
+	if ( const unsigned long long now = GetTickCount64( ); now >= s_va_next ) {
+		s_va_next       = now + 1000ull;
+		const int level = n_va_watch::sample( );
+		if ( level != s_va_level ) {
+			const unsigned free_mb = n_va_watch::g_free_mb.load( ), hole_mb = n_va_watch::g_hole_mb.load( );
+			botox_dbg_log( "VA: level %d -> %d free=%u mb hole=%u mb", s_va_level, level, free_mb, hole_mb );
+			if ( level > s_va_level )
+				g_console.print< n_console::log_level::WARNING >(
+					std::format( "memory: {} ( free {} mb, largest hole {} mb ){}{}",
+				                 level == n_va_watch::level_critical ? "address space nearly full, crash likely on next map load" : "address space getting low",
+				                 free_mb, hole_mb,
+				                 level == n_va_watch::level_critical ? " - lua scripts can't grow, image loads refused" : " - fonts build lean",
+				                 n_va_watch::overlay_hint( ) )
+						.c_str( ) );
+			else if ( level == n_va_watch::level_ok )
+				g_console.print( std::format( "memory: room back ( free {} mb, largest hole {} mb )", free_mb, hole_mb ).c_str( ) );
+			s_va_level = level;
+		}
 	}
 
 	/* rescues only come from the detour: none yet = maybe no detour, and chunks nobody hands back are just lost room */

@@ -835,7 +835,10 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 		    std::max( static_cast< int >( n_tick::interval( ) * 1000000.f * budget_share / 8.f ),
 		              run_ticks * ( detection_mode >= 1 ? 6 : 4 ) ), 16, 2048 );
 		n_tick::c_sim_budget budget;
-		budget.start( budget_share, 0.f, n_tick::search_eb );
+		/* 11-28 @128: cmd clock is 0.3 x a half tick = half 64's us, runs twice as long. extra = 64's cmd clock minus this one's,
+		   0 at 64. eb_lab @128: search 4.3 -> 9.2 %, guide 31.3 -> 34.8 % */
+		const float clock_extra_s = static_cast< float >( n_tick::k_cmd_share ) * std::max( 0.f, 1.f / 64.f - n_tick::engine_interval( ) );
+		budget.start( budget_share, 0.f, n_tick::search_eb, 1.f, false, clock_extra_s );
 		/* measured cost of a full pass, for "don't start what you can't finish". */
 		long long worst_run_us = 0ll;
 		/* duck press window: 9u duck vs 12.5u fall step @64, 6.25 @128 -> finer timing, twice the ticks. */

@@ -10,6 +10,7 @@
 #include "../../hacks/mc_hud/mc_font_ttf.h"
 #include "../../hacks/misc/misc.h"
 #include "../../hacks/visuals/screen/resolution_spoof.h"
+#include "../../utilities/memory/va_watch.h"
 #include "../../utilities/perf/perf_watch.h"
 #include "../includes/includes.h"
 
@@ -29,24 +30,6 @@
 extern char g_ft_build_fail[ 160 ];
 extern char g_font_tex_fail[ 160 ];
 extern void botox_dbg_log( const char* fmt, ... );
-
-static unsigned largest_free_block_mb( )
-{
-	MEMORY_BASIC_INFORMATION region{ };
-	std::uintptr_t cursor = 0, best = 0;
-
-	while ( VirtualQuery( reinterpret_cast< void* >( cursor ), &region, sizeof( region ) ) ) {
-		if ( region.State == MEM_FREE )
-			best = std::max< std::uintptr_t >( best, region.RegionSize );
-
-		const std::uintptr_t next = reinterpret_cast< std::uintptr_t >( region.BaseAddress ) + region.RegionSize;
-		if ( next <= cursor )
-			break;
-		cursor = next;
-	}
-
-	return static_cast< unsigned >( best / ( 1024 * 1024 ) );
-}
 
 struct font_set_t {
 	ImFontAtlas* m_atlas = nullptr;
@@ -946,8 +929,12 @@ static void build_fonts_worker( const font_request_t request )
 
 	const auto start = std::chrono::steady_clock::now( );
 
-	bool built = font_build_caught( [ & ] { return build_fonts( *set, request ); } );
-	if ( !built && ( std::strncmp( g_ft_build_fail, "pixel alloc failed", 18 ) == 0 || std::strncmp( g_ft_build_fail, "threw", 5 ) == 0 ) ) {
+	/* address space short: the full atlas ( ~37 mb + staging ) would take a hole the engine needs, go lean first */
+	const bool tight = n_va_watch::level( ) != n_va_watch::level_ok;
+	if ( tight )
+		std::snprintf( g_ft_build_fail, sizeof( g_ft_build_fail ), "address space low" );
+	bool built = !tight && font_build_caught( [ & ] { return build_fonts( *set, request ); } );
+	if ( !built && ( tight || std::strncmp( g_ft_build_fail, "pixel alloc failed", 18 ) == 0 || std::strncmp( g_ft_build_fail, "threw", 5 ) == 0 ) ) {
 		const std::string full_fail = g_ft_build_fail;
 		IM_DELETE( set->m_atlas );
 		*set        = font_set_t{ };
@@ -984,7 +971,7 @@ void n_render::impl_t::install_fonts( font_set_t* set )
 	if ( !set->m_atlas ) {
 		g_font_started           = { };
 		const std::string reason = g_ft_build_fail;
-		const unsigned free_mb   = largest_free_block_mb( );
+		const unsigned free_mb   = n_va_watch::largest_hole_mb( );
 		g_console.print< n_console::log_level::WARNING >(
 			std::vformat( "font rebuild failed: {} | largest free block {} mb - kept the old fonts", std::make_format_args( reason, free_mb ) ).c_str( ) );
 		delete set;
@@ -1013,7 +1000,7 @@ void n_render::impl_t::install_fonts( font_set_t* set )
 	const ImFont* const ind = this->m_custom_fonts[ e_custom_font_names::custom_font_name_indicator ];
 	botox_dbg_log( "FONT: installed atlas=%p ind=%p %.1f px", static_cast< void* >( set->m_atlas ), static_cast< const void* >( ind ), ind ? ind->FontSize : 0.f );
 	if ( set->m_lean ) {
-		const unsigned free_mb = largest_free_block_mb( );
+		const unsigned free_mb = n_va_watch::largest_hole_mb( );
 		g_console.print< n_console::log_level::WARNING >(
 			std::vformat( "fonts: no room for the full atlas ( largest free block {} mb ), built without cjk / thai / indic glyphs - inject before joining "
 			              "a server for them",

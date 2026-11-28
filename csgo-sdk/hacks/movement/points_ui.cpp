@@ -73,6 +73,8 @@ namespace
 		entry[ "show_3d_radius" ]               = point.show_3d_radius;
 		entry[ "aa_kind" ]                      = point.aa_kind;
 		entry[ "aa_dz" ]                        = point.aa_dz;
+		if ( point.aa_len_ok )
+			entry[ "aa_len" ] = { point.aa_len_a.m_x, point.aa_len_a.m_y, point.aa_len_b.m_x, point.aa_len_b.m_y };
 		return entry;
 	}
 
@@ -115,6 +117,11 @@ namespace
 		point.show_3d_radius               = entry.value( "show_3d_radius", false );
 		point.aa_kind                      = entry.value( "aa_kind", 0 );
 		point.aa_dz                        = entry.value( "aa_dz", 0.f );
+		if ( const auto len_it = entry.find( "aa_len" ); len_it != entry.end( ) && len_it->is_array( ) && len_it->size( ) == 4 ) {
+			point.aa_len_ok = true;
+			point.aa_len_a  = c_vector( len_it->at( 0 ).get< float >( ), len_it->at( 1 ).get< float >( ), point.pos.m_z );
+			point.aa_len_b  = c_vector( len_it->at( 2 ).get< float >( ), len_it->at( 3 ).get< float >( ), point.pos.m_z );
+		}
 
 		point.currentScale  = 0.f;
 		point.open_settings = false;
@@ -1293,8 +1300,11 @@ void pf_render_dots( const std::vector< c_vector >& surf, const std::vector< c_v
 			added.point_type = 3;
 			added.aa_kind    = kind;
 			added.aa_dz      = p.m_z - drawn.m_z;
+			if ( kind == air_align_ps )
+				added.aa_len_ok = pf_ps_length( drawn, added.aa_len_a, added.aa_len_b );
 			save_points_file( bounce_points_file( ), m_bounce_points_check );
-			botox_dbg_log( "[pf place] air align point kind %d z %.4f\n", kind, p.m_z );
+			botox_dbg_log( "[pf place] air align point kind %d z %.4f len %d %.1f\n", kind, p.m_z, added.aa_len_ok ? 1 : 0,
+			               added.aa_len_ok ? ( added.aa_len_b - added.aa_len_a ).length_2d( ) : 0.f );
 		}
 	}
 

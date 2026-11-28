@@ -70,6 +70,7 @@ extern int g_edge_surf_pin_cmd;
 extern bool g_air_align_owns;
 extern bool g_air_align_aa_off;
 extern bool g_air_align_ledge;
+extern bool g_air_align_tb;
 
 c_angle g_air_stuck_authored_view{ };
 bool g_air_stuck_authored_view_valid = false;
@@ -363,6 +364,7 @@ void n_movement::impl_t::on_create_move_pre( )
 	g_air_align_owns                = false;
 	g_air_align_aa_off              = false;
 	g_air_align_ledge               = false;
+	g_air_align_tb                  = false;
 	g_air_stuck_authored_view_valid = false;
 	/* this-tick fact: stale would re-press a dead weld cmd */
 	g_air_stuck_stamp_valid = false;
@@ -1019,6 +1021,7 @@ void n_movement::impl_t::on_create_move_post( )
 				PERF_ZONE( zone_cmd_detections );
 				this->run_detections( );
 				this->jump_stats( );
+				this->units_track( );
 			}
 			g_wall_climb.m_hit = false;
 
@@ -5144,4 +5147,59 @@ void n_movement::impl_t::jump_stats( )
 
 	if ( n_interfaces::chat_element )
 		n_interfaces::chat_element->chatprintf( 0, 0, CHAT_TOKEN_JUMPSTATS );
+}
+
+/* grimv5 units indicator tracking: takeoff = last grounded origin, units = 2d dist + 32. jb mid air keeps the
+   takeoff, only widens the height gate. vertical option drops the gate and keeps the z diff */
+void n_movement::impl_t::units_track( )
+{
+	static bool s_active = false, s_jb = false, s_void = false;
+	static int s_last_tick = 0;
+	static c_vector s_start{ };
+
+	if ( !GET_VARIABLE( g_variables.m_units_indicator, bool ) || !g_ctx.m_cmd ) {
+		s_active = false;
+		return;
+	}
+
+	const int tick = g_ctx.m_cmd->m_tick_count;
+	if ( tick != s_last_tick + 1 )
+		s_active = false;
+	s_last_tick = tick;
+
+	if ( g_ctx.m_local->get_move_type( ) != move_type_walk ) {
+		s_active = false;
+		return;
+	}
+
+	const auto& start     = g_prediction.backup_data;
+	const bool was_ground = ( start.m_flags & fl_onground ) != 0;
+	const bool now_ground = ( g_ctx.m_local->get_flags( ) & fl_onground ) != 0;
+
+	if ( was_ground && !now_ground ) {
+		s_active = true;
+		s_jb = s_void = false;
+		s_start = start.m_origin;
+		return;
+	}
+	if ( !s_active )
+		return;
+
+	if ( !now_ground ) {
+		if ( start.m_velocity.m_z <= 0.f && g_ctx.m_local->get_velocity( ).m_z > 0.f )
+			s_jb = true;
+		const trick_states_t tricks = get_trick_states( );
+		if ( tricks.m_edge_bug_queued || tricks.m_texture_bug_now || tricks.m_air_stuck_now || tricks.m_wall_climb_now ||
+		     tricks.m_pixel_surf_now )
+			s_void = true;
+		return;
+	}
+
+	s_active = false;
+	const c_vector end = g_ctx.m_local->get_origin( );
+	const float vert   = end.m_z - s_start.m_z;
+	if ( s_void || ( !GET_VARIABLE( g_variables.m_units_indicator_vertical, bool ) && std::fabs( vert ) >= ( s_jb ? 16.f : 2.f ) ) )
+		return;
+
+	m_units_data = { s_start.dist_to_2d( end ) + 32.f, vert, g_interfaces.m_global_vars_base->m_real_time };
 }

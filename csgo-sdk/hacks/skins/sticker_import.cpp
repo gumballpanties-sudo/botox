@@ -3,14 +3,12 @@
 #include "../../globals/logger/logger.h"
 
 // gdi+, not wic: wincodec.h needs the new dxgitype.h, the old dx sdk include dir shadows it
-#include <shlwapi.h>
 #include <gdiplus.h>
 
 #include <filesystem>
 #include <mutex>
 
 #pragma comment( lib, "gdiplus.lib" )
-#pragma comment( lib, "shlwapi.lib" )
 
 namespace
 {
@@ -24,7 +22,9 @@ namespace
 	constexpr std::size_t STR_ALLOC = 4, STR_GROW = 8, STR_LENGTH = 12;
 
 	constexpr int k_max_kit_id = 30000;
-	constexpr int k_min_size = 64, k_max_size = 1024;
+	// 512 = stock sticker size, 1.4 mb vtf ( 1024 was 5.6 mb each )
+	constexpr int k_min_size = 64, k_max_size = 512;
+	constexpr UINT k_max_source = 2048;
 
 	struct carrier_t {
 		int m_id;
@@ -199,21 +199,27 @@ namespace
 		return MoveFileExA( temp.c_str( ), file.c_str( ), MOVEFILE_REPLACE_EXISTING ) != 0;
 	}
 
-	/* png / jpg / bmp / gif ( 1st frame ) -> premultiplied BGRA, fit centered in a square power of two 64..1024 */
-	bool decode( const std::vector< std::uint8_t >& file, std::vector< std::uint8_t >& out, int& size )
+	/* png / jpg / bmp / gif ( 1st frame ) -> premultiplied BGRA, fit centered in a square power of two 64..512.
+	   gdi+ reads the file itself ( no copy in our heap ); out of memory = gdi+ status, never a throw */
+	bool decode( const std::string& path, std::vector< std::uint8_t >& out, int& size )
 	{
+		wchar_t wide[ MAX_PATH ]{ };
+		if ( !MultiByteToWideChar( CP_ACP, 0, path.c_str( ), -1, wide, MAX_PATH ) )
+			return false;
+
 		ULONG_PTR token = 0;
 		const Gdiplus::GdiplusStartupInput input{ };
 		if ( Gdiplus::GdiplusStartup( &token, &input, nullptr ) != Gdiplus::Ok )
 			return false;
 
 		bool ok = false;
-		if ( IStream* const stream = SHCreateMemStream( file.data( ), static_cast< UINT >( file.size( ) ) ) ) {
+		{
 			{
-				Gdiplus::Bitmap source( stream );
+				Gdiplus::Bitmap source( wide );
 				const UINT width = source.GetWidth( ), height = source.GetHeight( );
 
-				if ( source.GetLastStatus( ) == Gdiplus::Ok && width && height && width <= 4096 && height <= 4096 ) { // 32 bit VA: 4096^2 decodes to 64 mb
+				// game runs a few mb from the 32 bit VA wall: a 2048^2 decode is already 16 mb in one block
+				if ( source.GetLastStatus( ) == Gdiplus::Ok && width && height && width <= k_max_source && height <= k_max_source ) {
 					const UINT longest = ( std::max )( width, height );
 					size               = k_min_size;
 					while ( size < k_max_size && static_cast< UINT >( size ) < longest )
@@ -249,7 +255,6 @@ namespace
 						ok = false;
 				}
 			}
-			stream->Release( );
 		}
 
 		Gdiplus::GdiplusShutdown( token );
@@ -289,27 +294,29 @@ namespace
 			return;
 		}
 
-		std::vector< std::uint8_t > file;
+		// name = image bytes: a new picture never hits the game's material cache of an old one ( names, not paths ).
+		// hashed in 64 kb chunks, never the whole file in memory
+		unsigned int hash = 2166136261u ^ 0x62783276u; // "bx2v", bump on a vtf format change
 		{
-			std::ifstream in( path, std::ios::binary | std::ios::ate );
-			const auto bytes = in ? static_cast< long long >( in.tellg( ) ) : -1;
-			if ( bytes <= 0 || bytes > 64ll * 1024 * 1024 ) {
+			std::ifstream in( path, std::ios::binary );
+			if ( !in ) {
 				image.m_status = "can't read file";
 				return;
 			}
-			file.resize( static_cast< std::size_t >( bytes ) );
-			in.seekg( 0 );
-			if ( !in.read( reinterpret_cast< char* >( file.data( ) ), bytes ) ) {
+			std::vector< char > chunk( 64 * 1024 );
+			std::size_t total = 0;
+			while ( in.read( chunk.data( ), static_cast< std::streamsize >( chunk.size( ) ) ) || in.gcount( ) > 0 ) {
+				const auto got = static_cast< std::size_t >( in.gcount( ) );
+				total += got;
+				for ( std::size_t i = 0; i < got; i++ ) {
+					hash ^= static_cast< std::uint8_t >( chunk[ i ] );
+					hash *= 16777619u;
+				}
+			}
+			if ( !total ) {
 				image.m_status = "can't read file";
 				return;
 			}
-		}
-
-		// name = image bytes: a new picture never hits the game's material cache of an old one ( names, not paths )
-		unsigned int hash = 2166136261u ^ 0x62783176u; // "bx1v", bump on a vtf format change
-		for ( const std::uint8_t byte : file ) {
-			hash ^= byte;
-			hash *= 16777619u;
 		}
 		hash |= 1; // 0 = free carrier
 
@@ -325,8 +332,8 @@ namespace
 		if ( std::filesystem::file_size( vtf, ec ) <= 80 || ec ) {
 			std::vector< std::uint8_t > pixels;
 			int size = 0;
-			if ( !decode( file, pixels, size ) ) {
-				image.m_status = "can't decode image ( png / jpg / bmp / gif, max 4096 px )";
+			if ( !decode( path, pixels, size ) ) {
+				image.m_status = "can't decode image ( png / jpg / bmp / gif, max 2048 px, or game low on memory )";
 				return;
 			}
 			if ( dir.empty( ) || !write_vtf( vtf, size, build_mips( std::move( pixels ), size ) ) ) {
@@ -383,8 +390,15 @@ int n_sticker_import::kit_for( const std::string& path )
 	std::lock_guard< std::mutex > lock( g_mutex );
 
 	auto [ it, fresh ] = g_images.try_emplace( cache_key( path ) );
-	if ( fresh )
-		import( path, it->second );
+	if ( fresh ) {
+		// game lives near the 32 bit VA wall: a bad_alloc here must not reach the game thread ( no VEH line, just gone )
+		try {
+			import( path, it->second );
+		} catch ( ... ) {
+			it->second.m_kit    = 0;
+			it->second.m_status = "out of memory, try a smaller image";
+		}
+	}
 
 	const int kit = it->second.m_kit;
 	if ( !kit )

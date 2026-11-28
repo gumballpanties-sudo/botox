@@ -1392,6 +1392,8 @@ void n_menu::impl_t::tab_aimbot( )
 
 		ImGui::Checkbox( "camlock", &GET_VARIABLE( g_variables.m_aimbot_camlock, bool ) );
 		ImGui::Checkbox( "no target switching", &GET_VARIABLE( g_variables.m_aimbot_no_switch, bool ) );
+		ImGui::SliderFloat( "switch delay after kill", &GET_VARIABLE( g_variables.m_aimbot_switch_delay, float ), 0.f, 1.f, "%.2f s",
+		                    ImGuiSliderFlags_AlwaysClamp );
 
 		ImGui::Checkbox( "target team", &GET_VARIABLE( g_variables.m_aimbot_target_team, bool ) );
 		ImGui::Checkbox( "scale fov with scope", &GET_VARIABLE( g_variables.m_aimbot_scope_fov_scale, bool ) );

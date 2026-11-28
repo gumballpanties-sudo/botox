@@ -666,6 +666,8 @@ void n_menu::impl_t::tab_movement( )
 						ImGui::SliderFloat( "lead range##esurfrange", &GET_VARIABLE( g_variables.m_edge_surf_range, float ), 8.f, 512.f, "%.0f u" );
 						/* 0 = straight press into the wall, else air strafe toward it turning this many degrees a tick */
 						ImGui::SliderFloat( "delta strafe##esurfdelta", &GET_VARIABLE( g_variables.m_edge_surf_delta_strafe, float ), 0.f, 15.f, "%.2f" );
+						/* a ledge that would turn / stop over half your speed is skipped unless you strafe into it */
+						ImGui::Checkbox( "avoid speed loss##esurfloss", &GET_VARIABLE( g_variables.m_edge_surf_avoid_loss, bool ) );
 						ImGui::Checkbox( "visualize##esurfviz", &GET_VARIABLE( g_variables.m_edge_surf_visualize, bool ) );
 						ImGui::ColorEdit4( "visualize color##esurfvizcolor", &GET_VARIABLE( g_variables.m_edge_surf_visualize_color, c_color ),
 						                   color_picker_alpha_flags );
@@ -780,6 +782,8 @@ void n_menu::impl_t::tab_movement( )
 						                    ImGuiSliderFlags_AlwaysClamp );
 						ImGui::SliderFloat( "reach##aalreach", &GET_VARIABLE( g_variables.m_air_align_reach, float ), 0.f, 64.f, "%.1f u",
 						                    ImGuiSliderFlags_AlwaysClamp );
+						/* ps points placed with the finder's "draw pixelsurf length" on: anywhere on that line, not just the dot */
+						ImGui::Checkbox( "whole pixelsurf length##aallen", &GET_VARIABLE( g_variables.m_air_align_ps_length, bool ) );
 					},
 					ImVec2( 220.f, -1.f ) );
 			}
@@ -1352,6 +1356,21 @@ void n_menu::impl_t::tab_movement( )
 						ImGui::SliderInt( "offset x##velocity graph", &GET_VARIABLE( g_variables.m_velocity_graph_offset_x, int ), -g_ctx.m_width / 2,
 						                  g_ctx.m_width / 2 );
 						ImGui::SliderInt( "position##velocity graph", &GET_VARIABLE( g_variables.m_velocity_graph_position, int ), 0, g_ctx.m_height );
+					},
+					ImVec2( 220.f, -1.f ) );
+			}
+
+			ImGui::Checkbox( "jump units indicator", &GET_VARIABLE( g_variables.m_units_indicator, bool ) );
+			if ( GET_VARIABLE( g_variables.m_units_indicator, bool ) ) {
+				ImGui::OptionPopup(
+					"jump units settings",
+					[ & ]( ) {
+						ImGui::Checkbox( "include vertical##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_vertical, bool ) );
+						ImGui::ColorEdit4( "color##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_color, c_color ), color_picker_alpha_flags );
+						ImGui::Checkbox( "shadow##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_shadow, bool ) );
+						ImGui::SliderFloat( "stay time##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_stay, float ), 0.5f, 10.f, "%.1f s" );
+						ImGui::SliderFloat( "scale##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_scale, float ), k_indicator_scale_min, 3.f, "%.2fx" );
+						ImGui::SliderInt( "position##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_padding, int ), 0, g_ctx.m_height );
 					},
 					ImVec2( 220.f, -1.f ) );
 			}

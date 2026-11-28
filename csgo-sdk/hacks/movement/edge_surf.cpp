@@ -370,6 +370,13 @@ bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held )
 	in.turn     = std::clamp( GET_VARIABLE( g_variables.m_edge_surf_delta_strafe, float ), 0.f, 15.f );
 	in.takeover = !key && !eb_guide;
 	in.eb_guide = eb_guide;
+	in.avoid_loss = GET_VARIABLE( g_variables.m_edge_surf_avoid_loss, bool ) && !in.takeover;
+	{
+		/* your keys before auto strafe rewrote the move */
+		const float a = deg2rad( cmd->m_view_point.m_y ), f = g_movement.m_user_forward_move_raw, sm = g_movement.m_user_side_move_raw;
+		in.wx = f * std::cosf( a ) + sm * std::sinf( a );
+		in.wy = f * std::sinf( a ) - sm * std::cosf( a );
+	}
 	const n_es::out_t r = n_es::tick( w, s_mem, cmd->m_command_number, in );
 	w.reset( );
 	s_viz_time   = g_interfaces.m_global_vars_base->m_real_time;

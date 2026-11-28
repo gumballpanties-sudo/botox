@@ -82,6 +82,9 @@ struct points_check_t {
 	float aa_d = 0.f;
 	float aa_retry = 0.f;
 	bool aa_ledge = false; /* no face over the dot = a ledge top ( edge surf's feet pin ) */
+	/* ps: the finder's walked length at placement ( line ends, xy ), saved. "whole pixelsurf length" aligns anywhere on it */
+	bool aa_len_ok = false;
+	c_vector aa_len_a{ }, aa_len_b{ };
 	points_check_t( const c_vector& Pos = c_vector(), const std::string& Map = "" ) : pos( Pos ), map( Map ), is_free_point( false ), point_type( 0 ) { }
 };
 /* air align point kind = the finder dot it sits on: the z the hull must cross flush */
@@ -636,6 +639,10 @@ namespace n_movement
 			bool m_detected = false;
 			bool m_ladder_detected = false;
 		} m_edge_jump_data;
+		/* units indicator: last landed jump, m_time = real time at landing ( -1 = none yet ) */
+		struct units_data_t {
+			float m_units = 0.f, m_vert = 0.f, m_time = -1.f;
+		} m_units_data;
 		struct long_jump_data_t {
 			bool m_detected = false;
 			bool m_ducking = false;
@@ -944,6 +951,7 @@ namespace n_movement
 	private:
 		void run_detections( );
 		void jump_stats( );
+		void units_track( );
 
 		void bunny_hop( );
 		void delay_hop( c_user_cmd* cmd );
@@ -996,6 +1004,7 @@ extern std::vector< AnimatedPoint > animated_points4;
 bool pf_dot_screen( const AnimatedPoint& ap, c_vector_2d& out );
 /* drawn rise dot -> its seam; false = not a finder tb dot */
 bool pf_tb_info( c_vector& dot, pf_tb_t& out );
+bool pf_ps_length( const c_vector& dot, c_vector& a, c_vector& b );
 bool pf_hb_is_ceiling( const c_vector& dot );
 bool pf_hb_window( const c_vector& dot, float& lo, float& hi );
 bool pf_ps_is_prop( const c_vector& dot );

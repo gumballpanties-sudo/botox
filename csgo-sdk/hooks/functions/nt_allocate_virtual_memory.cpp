@@ -16,6 +16,7 @@ long __stdcall n_detoured_functions::nt_allocate_virtual_memory( void* process, 
 		return status;
 
 	const SIZE_T ask = *size;
+	n_va_ballast::note_asker( );
 	return n_va_ballast::retry( status, ask, [ & ] {
 		*base = nullptr;
 		*size = ask;

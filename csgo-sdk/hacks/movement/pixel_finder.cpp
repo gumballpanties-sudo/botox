@@ -108,6 +108,21 @@ struct pf_len_t {
 };
 static std::vector< pf_len_t > Point_len{ };
 
+/* a ps dot's walked length ( "draw pixelsurf length" ): the drawn line's two ends, hull centre columns that still pin at its z. false = not walked
+   ( or still walking: a point placed mid walk would keep a short line forever ) */
+bool pf_ps_length( const c_vector& dot, c_vector& a, c_vector& b )
+{
+	const c_vector n = c_vector( WallNormal.m_x, WallNormal.m_y, 0.f ).normalized( );
+	const c_vector along( n.m_y, -n.m_x, 0.f );
+	for ( const pf_len_t& l : Point_len )
+		if ( l.dot == dot && l.run.done( ) && l.run.ext[ 1 ] - l.run.ext[ 0 ] >= 1.f ) {
+			a = l.dot + along * l.run.ext[ 0 ];
+			b = l.dot + along * l.run.ext[ 1 ];
+			return true;
+		}
+	return false;
+}
+
 constexpr float k_pf_share       = 0.2f;
 constexpr float k_pf_max_span     = 1024.f;
 constexpr float k_pf_hull         = 54.f;

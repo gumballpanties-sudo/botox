@@ -16,6 +16,7 @@
 #include "../../game/sdk/includes/includes.h"
 #include "../../globals/includes/includes.h"
 #include "../../globals/logger/logger.h"
+#include "../../utilities/memory/va_watch.h"
 #include "../chat_hud.h"
 #include "../misc/misc.h"
 #include "../skins/skins_internal.h"
@@ -774,6 +775,8 @@ namespace
 		std::string error   = why ? why : "";
 		if ( error.empty( ) && ( width > k_image_max_side || height > k_image_max_side ) )
 			error = std::format( "{}x{}, max {} px a side", width, height, k_image_max_side );
+		if ( error.empty( ) && !n_va_watch::room_for( std::uint64_t( width ) * height * 4 ) )
+			error = std::format( "game address space nearly full ( largest hole {} mb )", n_va_watch::g_hole_mb.load( ) );
 
 		if ( !error.empty( ) ) {
 			lua_pushnil( L );

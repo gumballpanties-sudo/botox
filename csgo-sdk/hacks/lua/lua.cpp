@@ -9,6 +9,7 @@
 #include "../../game/sdk/includes/includes.h"
 #include "../../globals/includes/includes.h"
 #include "../../globals/logger/logger.h"
+#include "../../utilities/memory/va_watch.h"
 
 #include "lua.h"
 #include "lua_api.h"
@@ -23,6 +24,19 @@ static int lua_panic( lua_State* L )
 	const char* message = lua_tostring( L, -1 );
 	botox_dbg_log( "LUA: panic %s", message ? message : "?" );
 	return 0;
+}
+
+/* lauxlib l_alloc + no growth while address space is nearly full: the script errors "not enough memory" and unloads, the game
+   lives. shrink / free never fail ( lua requires it ). ptr null = osize is a type tag, not a size */
+static void* lua_alloc_gated( void*, void* ptr, const size_t osize, const size_t nsize )
+{
+	if ( nsize == 0 ) {
+		free( ptr );
+		return nullptr;
+	}
+	if ( nsize > ( ptr ? osize : 0 ) && n_va_watch::critical( ) )
+		return nullptr;
+	return realloc( ptr, nsize );
 }
 
 /* push( L ) pushes the args and returns how many */
@@ -182,6 +196,7 @@ void n_lua::impl_t::load( script_t& script )
 	}
 
 	lua_atpanic( L, lua_panic );
+	lua_setallocf( L, lua_alloc_gated, nullptr );
 	*static_cast< script_t** >( lua_getextraspace( L ) ) = &script;
 
 	{

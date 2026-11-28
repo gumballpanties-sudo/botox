@@ -26,6 +26,35 @@ bool g_air_align_owns   = false;
 bool g_air_align_aa_off = false;
 /* a ps point on a ledge top in radius, key down: arms edge surf ( edge_surf_armed ), its feet mode plans that pin's arrival gap in ulps */
 bool g_air_align_ledge = false;
+/* key down near a tb point's wall: arms texture bug ( its ulp ladder makes the pin; air align only parks 32 ulps off, no tb key = no pin ) */
+bool g_air_align_tb = false;
+
+/* "whole pixelsurf length": a ps point placed with the finder's walked length = that line, not the dot */
+static bool aal_len( const points_check_t& p )
+{
+	return p.aa_kind == air_align_ps && p.aa_len_ok && GET_VARIABLE( g_variables.m_air_align_ps_length, bool );
+}
+
+/* to the dot, or to its ps line ( at the dot z ) */
+static float aal_dist( const points_check_t& p, const c_vector& o )
+{
+	if ( !aal_len( p ) )
+		return o.dist_to( p.pos );
+	const float ax = p.aa_len_a.m_x, ay = p.aa_len_a.m_y, bx = p.aa_len_b.m_x - ax, by = p.aa_len_b.m_y - ay;
+	const float l2 = bx * bx + by * by;
+	const float t  = l2 > 0.f ? std::clamp( ( ( o.m_x - ax ) * bx + ( o.m_y - ay ) * by ) / l2, 0.f, 1.f ) : 0.f;
+	return o.dist_to( c_vector( ax + bx * t, ay + by * t, p.pos.m_z ) );
+}
+
+/* along the wall ( n ) past the dot, or past the ps line's ends ( 0 = on it ) */
+static float aal_along( const points_check_t& p, const c_vector& n, const float x, const float y )
+{
+	const float s = x * -n.m_y + y * n.m_x;
+	if ( !aal_len( p ) )
+		return s - ( p.pos.m_x * -n.m_y + p.pos.m_y * n.m_x );
+	const float sa = p.aa_len_a.m_x * -n.m_y + p.aa_len_a.m_y * n.m_x, sb = p.aa_len_b.m_x * -n.m_y + p.aa_len_b.m_y * n.m_x;
+	return s - std::clamp( s, std::min( sa, sb ), std::max( sa, sb ) );
+}
 
 static struct {
 	int cmd     = -1;
@@ -180,6 +209,7 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 	constexpr float k_duck_crop = 0.34f;
 	constexpr float k_wish_max  = 450.f;
 	constexpr float k_along     = 64.f;
+	constexpr float k_len_slack = 2.f;
 	constexpr float k_jump_rise = 66.f; /* 57 jump + 9 air duck lift: a floor further under the seam never rises past it */
 	constexpr int k_move_keys   = in_forward | in_back | in_moveleft | in_moveright;
 	static int s_cmd    = -1;
@@ -189,6 +219,7 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 	g_air_align_owns   = false;
 	g_air_align_aa_off = false;
 	g_air_align_ledge  = false;
+	g_air_align_tb     = false;
 	if ( !cmd )
 		return;
 	if ( s_cmd != cmd->m_command_number - 1 )
@@ -206,13 +237,28 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 	     !g_interfaces.m_global_vars_base || !g_input.check_input( &GET_VARIABLE( g_variables.m_air_align_key, key_bind_t ) ) )
 		return release( "key" );
 	const std::string map = g_interfaces.m_engine_client->get_level_name_short( );
-	/* before every yield: edge surf's own latch must keep finding it armed */
-	for ( points_check_t& p : m_bounce_points_check )
-		if ( p.point_type == 3 && p.active && p.aa_kind == air_align_ps && p.map == map && g_prediction.backup_data.m_origin.dist_to( p.pos ) <= p.radius &&
-		     aal_wall( p, local, debug ) && p.aa_ledge ) {
-			g_air_align_ledge = true;
-			break;
+	/* before every yield: edge surf's / tb's own latch must keep finding them armed ( a tb ride's pinned ticks release air align ). tb: hull within
+	   64u of the point's face ( tb's own reach picks the wall; armed early = its prediction sync is on before contact ), 64u along, 128u of its seam
+	   z = that wall's tb, not any wall in radius. never under another trick's plan ( eb / edge catch / edge skip / air stuck: tb never checks them ) */
+	{
+		const c_vector& o0  = g_prediction.backup_data.m_origin;
+		const c_vector mn   = local->get_collideable( )->get_obb_mins( ), mx = local->get_collideable( )->get_obb_maxs( );
+		const bool tb_ok    = !g_air_stuck_holding && !g_edgebug.m_found && !g_edge_catch.active( ) && !g_edge_skip.active( );
+		for ( points_check_t& p : m_bounce_points_check ) {
+			if ( p.point_type != 3 || !p.active || p.map != map || p.aa_kind == air_align_pj || aal_dist( p, o0 ) > p.radius || !aal_wall( p, local, debug ) )
+				continue;
+			if ( p.aa_kind == air_align_ps ) {
+				if ( p.aa_ledge )
+					g_air_align_ledge = true;
+				continue;
+			}
+			if ( !tb_ok || ( p.aa_kind != air_align_tb_head && p.aa_kind != air_align_tb_feet && p.aa_kind != air_align_tb_rise ) )
+				continue;
+			const float g = es_hull_gap( o0, p.aa_n, p.aa_d, mn, mx );
+			if ( g > -0.5f && g <= 64.f && std::fabsf( aal_along( p, p.aa_n, o0.m_x, o0.m_y ) ) <= 64.f && std::fabsf( o0.m_z - p.pos.m_z - p.aa_dz ) <= 128.f )
+				g_air_align_tb = true;
 		}
+	}
 	if ( local->get_move_type( ) != e_move_types::move_type_walk )
 		return release( "move" );
 	if ( g_air_stuck_holding || edge_surf_latched( cmd ) || g_edgebug.m_found || g_edge_catch.active( ) || g_edge_skip.active( ) || g_wall_climb.active( cmd ) )
@@ -259,10 +305,11 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 	const float crop = duck_cmd || end_duck ? k_duck_crop : 1.f;
 	/* a fall plan bets on a hop on the first ground tick: autohop ( bunny hop / sv_autobunnyhopping ) with your jump key down ( raw: bunny hop
 	   strips it in the air ), not under delay hop / the jb key. a manual scroll hop is unknown ahead = no fall plan */
-	const bool hop = ( m_user_buttons_raw & in_jump ) &&
-	                 ( GET_VARIABLE( g_variables.m_bunny_hop, bool ) || g_convars.float_or( HASH_BT( "sv_autobunnyhopping" ), 0.f ) != 0.f ) &&
-	                 !( GET_VARIABLE( g_variables.m_delay_hop, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_delay_hop_key, key_bind_t ) ) ) &&
-	                 !( GET_VARIABLE( g_variables.m_jump_bug, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_jump_bug_key, key_bind_t ) ) );
+	const bool hop_j  = ( m_user_buttons_raw & in_jump ) != 0;
+	const bool hop_b  = GET_VARIABLE( g_variables.m_bunny_hop, bool ), hop_a = g_convars.float_or( HASH_BT( "sv_autobunnyhopping" ), 0.f ) != 0.f;
+	const bool hop_dh = GET_VARIABLE( g_variables.m_delay_hop, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_delay_hop_key, key_bind_t ) );
+	const bool hop_jb = GET_VARIABLE( g_variables.m_jump_bug, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_jump_bug_key, key_bind_t ) );
+	const bool hop    = hop_j && ( hop_b || hop_a ) && !hop_dh && !hop_jb;
 
 	const float turn      = std::clamp( GET_VARIABLE( g_variables.m_air_align_delta_strafe, float ), 0.f, 15.f );
 	const float reach     = std::clamp( GET_VARIABLE( g_variables.m_air_align_reach, float ), 0.f, 64.f );
@@ -286,8 +333,9 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		points_check_t& p = m_bounce_points_check[ i ];
 		if ( p.point_type != 3 || !p.active || p.map != map )
 			continue;
-		const float dist = org.dist_to( p.pos );
+		const float dist = aal_dist( p, org );
 		const bool mine  = s_own && p.pos == s_pick;
+		const bool len   = aal_len( p );
 		if ( dist > p.radius || ( !mine && dist >= best.dist ) )
 			continue;
 		const auto miss = [ & ]( const char* why ) {
@@ -308,6 +356,8 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		/* tb rise on a small ledge: crossed 1-2 ticks after takeoff, no air tick to align in ( log 11-18 mirage 8u step, 10 bhops: rise every
 		   arc ). past it = the next bhop's crossing off the floor: the one under you = the one at your landing along the wall ( a step / drop
 		   there = no plan ). landing + takeoff are air moves, the plan runs through them */
+		/* which fall plan check failed ( log 11-28: every tb miss read just "rise" ) */
+		const char* rw = !hop ? "rise:hop" : gap <= 0.f ? "rise:side" : org.m_z <= target - k_jump_rise ? "rise:low" : "rise:floor";
 		bool fall = false;
 		if ( rise && kc < 0 && hop && gap > 0.f && org.m_z > target - k_jump_rise ) {
 			c_trace_filter_tb_world_props filter( local );
@@ -322,20 +372,24 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 			if ( const int land = floor_at( org, f0 ) ? aal_ticks_to( z0, vz0, pin, ipt, f0 + k_aal_ground_band, false ) : -1; land >= 0 ) {
 				const float vn = vel.m_x * n.m_x + vel.m_y * n.m_y, t = static_cast< float >( land + 1 ) * ipt;
 				const c_vector at( org.m_x + ( vel.m_x - vn * n.m_x ) * t, org.m_y + ( vel.m_y - vn * n.m_y ) * t, org.m_z );
+				rw = "rise:step";
 				if ( floor_at( at, f1 ) && std::fabsf( f1 - f0 ) < 0.5f ) {
 					kc   = aal_ticks_bhop( z0, vz0, pin, ipt, f0, stam0, duck_cmd || end_duck, start_gnd, target );
 					fall = kc >= 0;
+					rw   = "rise:jump";
 				}
 			}
 		}
 		if ( kc < 0 || gap <= 0.f ) {
-			miss( kc < 0 ? rise ? "rise" : "arc" : "past" );
+			miss( kc < 0 ? rise ? rw : "arc" : "past" );
 			continue;
 		}
 		const float t_arr = static_cast< float >( kc + 1 ) * ipt;
-		const float along = ( org.m_x + vel.m_x * t_arr - p.pos.m_x ) * -n.m_y + ( org.m_y + vel.m_y * t_arr - p.pos.m_y ) * n.m_x;
-		if ( std::fabsf( along ) > k_along ) {
-			miss( "along" );
+		/* on a ps line: the arrival column must be on it ( the finder walked it at 8u + 3 bisections, its ends are columns that held ) */
+		const float along = aal_along( p, n, org.m_x + vel.m_x * t_arr, org.m_y + vel.m_y * t_arr );
+		/* an owned plan's straight line arrival ignores its own D turn ( <= 15 deg ): more slack, no mid approach release */
+		if ( std::fabsf( along ) > ( len ? ( mine ? 2.f * k_len_slack : k_len_slack ) : k_along ) ) {
+			miss( len ? "len" : "along" );
 			continue;
 		}
 		/* square face: 32 ulps of the wall axis coord ( edge surf's standoff ); pj: inside the lip, a lip is >= k_creep_gap ( 5e-4 ) past the
@@ -368,6 +422,11 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 					miss( "lip" );
 					continue;
 				}
+			}
+			/* a line end slanted off the walk ( slack ) / a door: no face at the crossing column = no ps there */
+			if ( len && at < -0.5f ) {
+				miss( "len" );
+				continue;
 			}
 		}
 		/* inside the standoff = auto align / tb parked you flush: a K here pulls back out on every tick they leave the cmd alone. under an upper
@@ -422,7 +481,9 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		static unsigned long long s_none_next = 0ull;
 		if ( const unsigned long long now = GetTickCount64( ); debug && none_dist < FLT_MAX && now >= s_none_next ) {
 			s_none_next = now + 1000ull;
-			botox_dbg_log( "AIRAL: no plan why=%s dist=%.1f xy=%.1f vz=%.1f", none, none_dist, vxy, vel.m_z );
+			/* hop bits: jump held raw / bunny hop / sv_autobunnyhopping / delay hop key / jb key ( log 11-28: every tb miss rise:hop ) */
+			botox_dbg_log( "AIRAL: no plan why=%s dist=%.1f xy=%.1f vz=%.1f hop=j%db%da%ddh%djb%d", none, none_dist, vxy, vel.m_z, hop_j ? 1 : 0, hop_b ? 1 : 0, hop_a ? 1 : 0,
+			               hop_dh ? 1 : 0, hop_jb ? 1 : 0 );
 		}
 		return release( "none" );
 	}
@@ -501,9 +562,10 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 	if ( const unsigned long long now = GetTickCount64( ); debug && ( now >= s_next || best.act != s_last ) ) {
 		s_next = now + 250ull;
 		s_last = best.act;
-		botox_dbg_log( "AIRAL: act=%c why=%c kind=%d gap=%.4e h=%.1e close=%.3f v=%.3f kc=%d fall=%d stam=%.1f along=%.1f xy=%.1f vz=%.1f duck=%d crop=%.2f fm=%.2f dz=%.1f gnd=%d n=%.3f %.3f pos=%.1f %.1f %.1f lo=%.3e at=%.3e",
+		botox_dbg_log( "AIRAL: act=%c why=%c kind=%d gap=%.4e h=%.1e close=%.3f v=%.3f kc=%d fall=%d stam=%.1f along=%.1f xy=%.1f vz=%.1f duck=%d crop=%.2f fm=%.2f dz=%.1f gnd=%d n=%.3f %.3f pos=%.1f %.1f %.1f lo=%.3e at=%.3e len=%d tb=%d",
 		               best.act, why, pt.aa_kind, best.gap, best.h, best.v_old, best.v, best.kc, best.fall ? 1 : 0, stam0, best.along, vxy, vel.m_z,
-		               duck_cmd ? 1 : 0, crop, best.fm, z0 - org.m_z, start_gnd ? 1 : 0, n.m_x, n.m_y, org.m_x, org.m_y, org.m_z, best.lo, best.at );
+		               duck_cmd ? 1 : 0, crop, best.fm, z0 - org.m_z, start_gnd ? 1 : 0, n.m_x, n.m_y, org.m_x, org.m_y, org.m_z, best.lo, best.at,
+		               aal_len( pt ) ? 1 : 0, g_air_align_tb ? 1 : 0 );
 	}
 }
 

@@ -21,6 +21,7 @@ extern void botox_dbg_log( const char* fmt, ... );
 extern bool botox_is_ladder_trace( const trace_t& tr );
 extern bool g_air_stuck_owned_prev_tick;
 extern bool g_air_stuck_axis;
+extern bool g_air_align_tb;
 /* edge surf = own feature ( edge_surf.cpp ): true = it owns this cmd, held = nothing after tb may rewrite it */
 bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held );
 void edge_surf_skip( const c_user_cmd* cmd, const char* why );
@@ -318,9 +319,10 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	m_hit = m_hs_hit = m_owns_cmd = false;
 
 	c_base_entity* const local = g_ctx.m_local;
-	/* g_air_stuck_axis: air stuck key on an exact-axis wall this tick = our ride is its catch ( air_stuck.cpp 11-10 ) */
+	/* g_air_stuck_axis: air stuck key on an exact-axis wall this tick = our ride is its catch ( air_stuck.cpp 11-10 ). g_air_align_tb: air align key
+	   at a tb point's wall ( air_align.cpp, movement pre ): it parks, the ladder here pins */
 	const bool armed           = ( ( GET_VARIABLE( g_variables.m_texture_bug, bool ) &&
-	                       g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_key, key_bind_t ) ) ) || g_air_stuck_axis ) &&
+	                       g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_key, key_bind_t ) ) ) || g_air_stuck_axis || g_air_align_tb ) &&
 	                   local && local->is_alive( );
 	/* START must be the server's END: the shift ( dn ) is START - our sim of the sent cmd, blind under opt 2 */
 	g_prediction.sync_arm( n_prediction::impl_t::k_sync_tb, armed );
@@ -367,8 +369,11 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	const float div_vz           = div_ok ? vel.m_z - s_sent_vel.m_z : 0.f;
 
 	const c_user_cmd in = *cmd;
-	/* under the air stuck key ( g_air_stuck_axis ) the player wants to stop: never a 450 wallstrafe along the wall */
-	const bool wallstrafe_enabled = GET_VARIABLE( g_variables.m_texture_bug_wallstrafe, bool ) && !g_air_stuck_axis;
+	/* under the air stuck key ( g_air_stuck_axis ) the player wants to stop: never a 450 wallstrafe along the wall. armed by air align only ( your tb
+	   key up ): no wallstrafe either, preserve_move never replays its owned move then */
+	const bool wallstrafe_enabled = GET_VARIABLE( g_variables.m_texture_bug_wallstrafe, bool ) && !g_air_stuck_axis &&
+	                                ( !g_air_align_tb || ( GET_VARIABLE( g_variables.m_texture_bug, bool ) &&
+	                                                       g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_key, key_bind_t ) ) ) );
 	int sims            = 0;
 	/* rising START: a pin here is a head bounce ( seam / ceiling face clipped the rise ), one tick, never a ride.
 	   START vz == -pin exactly lands on the pin with no contact */
