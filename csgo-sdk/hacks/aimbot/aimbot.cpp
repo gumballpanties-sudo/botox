@@ -903,7 +903,6 @@ void n_aimbot::impl_t::on_level_init( )
 	m_lock_missing = -1.f;
 	m_switch_block = m_recent_until = 0.f;
 	m_recent_index = 0;
-	m_air_wait_cmd = m_air_wait_ticks = m_air_prev_input = m_air_select = 0;
 	m_ns_sent_on   = false;
 	m_ns_last_send = 0.f;
 
@@ -1302,9 +1301,7 @@ static int trigger_state( int& config, n_lagcomp::impl_t::record_t*& record )
 
 void n_aimbot::impl_t::run_triggerbot( )
 {
-	m_trigger_pressed = false;
-
-	int config                          = aim_config_general;
+	int config                         = aim_config_general;
 	n_lagcomp::impl_t::record_t* record = nullptr;
 	const int state                     = trigger_state( config, record );
 	if ( state == 0 ) {
@@ -1323,7 +1320,6 @@ void n_aimbot::impl_t::run_triggerbot( )
 		return;
 
 	g_ctx.m_cmd->m_buttons |= in_attack;
-	m_trigger_pressed = true;
 
 	/* run_backtrack bails once m_shot is set, so this record keeps the tick */
 	if ( record ) {
@@ -1337,15 +1333,6 @@ void n_aimbot::impl_t::on_create_move_post( )
 {
     m_cam_stamp=0.f;const auto previous=s_lumia_smoothing;s_lumia_smoothing={};
     if(!g_ctx.m_local||!g_ctx.m_cmd||!g_ctx.m_local->is_alive())return;
-    // jumpshot click held on a recent cmd ( a skipped cmd = alt-tab ): press it again, the tap may be released by now
-    if(const int since=g_ctx.m_cmd->m_command_number-m_air_wait_cmd;m_air_wait_cmd&&since>=1&&since<=8&&g_movement_recorder.play_state()<0)
-        g_ctx.m_cmd->m_buttons|=in_attack;
-    else m_air_wait_cmd=m_air_wait_ticks=0;
-    if(m_air_select){
-        if(!g_ctx.m_cmd->m_weapon_select&&m_air_select_cmd+1==g_ctx.m_cmd->m_command_number&&g_movement_recorder.play_state()<0)
-            g_ctx.m_cmd->m_weapon_select=m_air_select;
-        m_air_select=0;
-    }
     const bool camlock=GET_VARIABLE(g_variables.m_aimbot_camlock,bool);
     const bool silent=GET_VARIABLE(g_variables.m_aimbot_silent,bool)&&!camlock;
     const bool trigger=firing_weapon()!=nullptr;
@@ -1494,7 +1481,6 @@ void n_aimbot::impl_t::on_create_move_post( )
     // Lumia rechecks ownership after target/bone/visibility work.
     if(target.m_entity&&!can_aimbot())target={};
     const bool aiming=target.m_entity!=nullptr;
-    const bool held=air_wait(weapon,aiming);
     if(aiming){m_lock_index=target.m_entity->get_index();m_lock_handle=target.m_entity->get_ref_ehandle();m_target_hitbox=target.m_hitbox;m_lock_missing=-1.f;}
     m_rcs_aim_burst|=aiming;
     const float strength=m_rcs_stale_punch?0.f:(aiming?settings.m_rcs:rcs_strength(true));
@@ -1559,66 +1545,8 @@ void n_aimbot::impl_t::on_create_move_post( )
     // shot still short of the point (smooth / step): run_backtrack picks the tick off the real ray
     auto miss=result-aim;miss.normalize();
     const bool on_aim=std::fabs(miss.m_x)<1e-3f&&std::fabs(miss.m_y)<1e-3f;
-    if(silent&&can_fire&&trigger&&on_aim&&!held)g_lagcomp.commit_shot(target.m_record);
+    if(silent&&can_fire&&trigger&&on_aim)g_lagcomp.commit_shot(target.m_record);
 }
-
-bool n_aimbot::impl_t::air_wait( c_base_entity* weapon, const bool aiming )
-{
-	const int wait_ms = GET_VARIABLE( g_variables.m_aimbot_air_wait, int );
-	const auto data   = weapon ? g_interfaces.m_weapon_system->get_weapon_data( weapon->get_item_definition_index( ) ) : nullptr;
-	const float dt    = g_interfaces.m_global_vars_base->m_interval_per_tick;
-	const float vz    = g_ctx.m_local->get_velocity( ).m_z; /* post-move ( prediction ran ) = what the server's bullet sees */
-
-	/* starts only on a fresh press of the user's own button: a click held through a deploy / round start / past a shot
-	   has m_bWaitForNoAttack or m_iShotsFired set, stripping it runs ProcessIdleNoAction ( clears both ) = the re-press
-	   fires a bullet the game never would. same for a burst. triggerbot clicks + its record, zeus bug switch, replay keep their tick */
-	const bool press = ( g_ctx.m_input_buttons & in_attack ) && !( m_air_prev_input & in_attack );
-	m_air_prev_input = g_ctx.m_input_buttons;
-
-	/* reload / attack2 / zoom / weapon select run before ( or instead of ) the held bullet server side: never start with one,
-	   and one mid hold, a 2nd tap or a triggerbot press ends it = bullet goes now ( attack is first in ItemPostFrame :943 ) */
-	const bool other    = ( g_ctx.m_input_buttons & ( in_reload | in_second_attack | in_zoom ) ) || g_ctx.m_cmd->m_weapon_select;
-	const bool holding  = m_air_wait_ticks > 0;
-	const bool start    = !holding && press && !other && !m_trigger_pressed && !g_ctx.m_local->is_waiting_for_no_attack( ) && !Web_BlockFire( );
-	const bool keep_on  = holding && !press && !other && !m_trigger_pressed;
-
-	bool hold = wait_ms > 0 && aiming && data && !data->m_full_auto && weapon->get_item_definition_index( ) != weapon_revolver &&
-	            !GET_VARIABLE( g_variables.m_nospread_enable, bool ) && !zeusbug_busy( ) && g_movement_recorder.play_state( ) < 0 &&
-	            g_lagcomp.m_shot == n_lagcomp::e_shot::none && ( start || keep_on ) && g_ctx.m_local->get_shots_fired( ) == 0 &&
-	            weapon->get_burst_shots_remaining( ) == 0 && shot_leaves( ) &&
-	            !( g_ctx.m_local->get_flags( ) & ( e_flags::fl_onground | e_flags::fl_inwater | e_flags::fl_waterjump ) ) &&
-	            g_ctx.m_local->get_move_type( ) == move_type_walk && static_cast< float >( m_air_wait_ticks + 1 ) * dt * 1000.f <= wait_ms;
-
-	/* wait only while the next tick's air spread is smaller ( rising toward the top ) */
-	if ( hold )
-		hold = air_inaccuracy( data, vz - g_convars.float_or( HASH_BT( "sv_gravity" ), 800.f ) * dt ) < air_inaccuracy( data, vz ) - 1e-4f;
-
-	if ( hold ) {
-		if ( !m_air_wait_ticks )
-			m_air_wait_vz = vz;
-
-		m_air_wait_ticks++;
-		m_air_wait_cmd = g_ctx.m_cmd->m_command_number;
-		g_ctx.m_cmd->m_buttons &= ~in_attack;
-		return true;
-	}
-
-	/* the switch would drop the bullet: it goes this cmd, the select next */
-	if ( holding && g_ctx.m_cmd->m_weapon_select ) {
-		m_air_select                  = g_ctx.m_cmd->m_weapon_select;
-		m_air_select_cmd              = g_ctx.m_cmd->m_command_number;
-		g_ctx.m_cmd->m_weapon_select = 0;
-	}
-
-	if ( holding && data )
-		botox_dbg_log( "AIRWAIT: held=%d ticks vz %.0f -> %.0f air %.3f -> %.3f gnd=%d aim=%d cut=%d", m_air_wait_ticks, m_air_wait_vz, vz,
-		               air_inaccuracy( data, m_air_wait_vz ), air_inaccuracy( data, vz ), ( g_ctx.m_local->get_flags( ) & e_flags::fl_onground ) ? 1 : 0,
-		               ( int )aiming, ( int )( press || other || m_trigger_pressed ) );
-
-	m_air_wait_cmd = m_air_wait_ticks = 0;
-	return false;
-}
-
 
 void n_aimbot::impl_t::run_backtrack( )
 {

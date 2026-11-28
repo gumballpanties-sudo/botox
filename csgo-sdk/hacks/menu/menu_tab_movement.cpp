@@ -1161,6 +1161,7 @@ void n_menu::impl_t::tab_movement( )
 							/* kamibebra auto = fades in place, no direction */
 							if ( const int o = GET_VARIABLE( g_variables.m_velocity_indicator_smooth_origin, int );
 							     o != smooth_origin_center && ( st == indicator_style_smooth || o != smooth_origin_auto ) ) {
+								ImGui::Checkbox( "drive by##velocity indicator", &GET_VARIABLE( g_variables.m_velocity_indicator_smooth_drive_by, bool ) );
 								/* random = pre speed rolls its own angle in +-max each show */
 								ImGui::Checkbox( "random angle##velocity indicator", &GET_VARIABLE( g_variables.m_velocity_indicator_smooth_random_angle, bool ) );
 								if ( GET_VARIABLE( g_variables.m_velocity_indicator_smooth_random_angle, bool ) )
@@ -1252,9 +1253,11 @@ void n_menu::impl_t::tab_movement( )
 							ImGui::Combo( "comes from##stamina indicator", &GET_VARIABLE( g_variables.m_stamina_indicator_smooth_origin, int ),
 							              k_smooth_origin_names );
 							if ( const int o = GET_VARIABLE( g_variables.m_stamina_indicator_smooth_origin, int );
-							     o != smooth_origin_center && ( st == indicator_style_smooth || o != smooth_origin_auto ) )
+							     o != smooth_origin_center && ( st == indicator_style_smooth || o != smooth_origin_auto ) ) {
+								ImGui::Checkbox( "drive by##stamina indicator", &GET_VARIABLE( g_variables.m_stamina_indicator_smooth_drive_by, bool ) );
 								ImGui::SliderFloat( "angle##stamina indicator", &GET_VARIABLE( g_variables.m_stamina_indicator_smooth_angle, float ), -90.f, 90.f,
 								                    "%.0f deg", ImGuiSliderFlags_AlwaysClamp );
+							}
 						}
 
 						if ( GET_VARIABLE( g_variables.m_stamina_indicator_style, int ) == indicator_style_kamidere )
@@ -1395,6 +1398,7 @@ void n_menu::impl_t::tab_movement( )
 							ImGui::Combo( "comes from##keybind indicators", &GET_VARIABLE( g_variables.m_key_indicators_smooth_origin, int ),
 							              k_smooth_origin_names );
 							if ( GET_VARIABLE( g_variables.m_key_indicators_smooth_origin, int ) != smooth_origin_center ) {
+								ImGui::Checkbox( "drive by##keybind indicators", &GET_VARIABLE( g_variables.m_key_indicators_smooth_drive_by, bool ) );
 								/* random = each tag rolls its own angle in +-max on turn on */
 								ImGui::Checkbox( "random angle##keybind indicators", &GET_VARIABLE( g_variables.m_key_indicators_smooth_random_angle, bool ) );
 								if ( GET_VARIABLE( g_variables.m_key_indicators_smooth_random_angle, bool ) )

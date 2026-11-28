@@ -306,8 +306,6 @@ namespace n_variables
 		ADD_VARIABLE( bool, m_aimbot_on_key, false );
 		ADD_VARIABLE( bool, m_aimbot_silent, false );
 		ADD_VARIABLE( float, m_aimbot_silent_step, 15.f );
-		/* ms the first air bullet may wait for the jump's top, 0 = fire on click */
-		ADD_VARIABLE( int, m_aimbot_air_wait, 0 );
 		ADD_VARIABLE( bool, m_aimbot_camlock, false );
 		ADD_VARIABLE( bool, m_aimbot_no_switch, false );
 		/* s with no new target after your kill ( grimv5 target_switch_delay ) */
@@ -1682,6 +1680,9 @@ namespace n_variables
 		ADD_VARIABLE( float, m_key_indicators_smooth_angle, 0.f );
 		ADD_VARIABLE( bool, m_key_indicators_smooth_random_angle, false );
 		ADD_VARIABLE( bool, m_velocity_indicator_smooth_random_angle, false );
+		ADD_VARIABLE( bool, m_key_indicators_smooth_drive_by, false );
+		ADD_VARIABLE( bool, m_velocity_indicator_smooth_drive_by, false );
+		ADD_VARIABLE( bool, m_stamina_indicator_smooth_drive_by, false );
 		ADD_VARIABLE( float, m_key_indicators_static_fade, 0.f );
 		ADD_VARIABLE( bool, m_velocity_indicator_shadow, true );
 		ADD_VARIABLE( float, m_velocity_indicator_shadow_blur, 0.f );

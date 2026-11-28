@@ -1388,7 +1388,6 @@ void n_menu::impl_t::tab_aimbot( )
 
 		ImGui::Checkbox( "silent aim", &GET_VARIABLE( g_variables.m_aimbot_silent, bool ) );
 		ImGui::SliderFloat( "silent aim step", &GET_VARIABLE( g_variables.m_aimbot_silent_step, float ), 0.f, 90.f, "%.0f deg" );
-		ImGui::SliderInt( "jumpshot apex wait", &GET_VARIABLE( g_variables.m_aimbot_air_wait, int ), 0, 400, "%d ms", ImGuiSliderFlags_AlwaysClamp );
 
 		ImGui::Checkbox( "camlock", &GET_VARIABLE( g_variables.m_aimbot_camlock, bool ) );
 		ImGui::Checkbox( "no target switching", &GET_VARIABLE( g_variables.m_aimbot_no_switch, bool ) );

@@ -22,6 +22,7 @@ extern bool botox_is_ladder_trace( const trace_t& tr );
 extern bool g_air_stuck_owned_prev_tick;
 extern bool g_air_stuck_axis;
 extern bool g_air_align_tb;
+extern bool g_air_align_owns;
 /* edge surf = own feature ( edge_surf.cpp ): true = it owns this cmd, held = nothing after tb may rewrite it */
 bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held );
 void edge_surf_skip( const c_user_cmd* cmd, const char* why );
@@ -525,7 +526,7 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	raw.m_view_point.m_y = m_input_yaw;
 	raw.m_forward_move = m_input_forward;
 	raw.m_side_move = m_input_side;
-	if ( wallstrafe_enabled && tb_move_leaves_wall( &raw, n, raw.m_forward_move, raw.m_side_move, vel, local->get_max_speed( ),
+	if ( wallstrafe_enabled && !g_air_align_owns && tb_move_leaves_wall( &raw, n, raw.m_forward_move, raw.m_side_move, vel, local->get_max_speed( ),
 	                                                ( ducked0 || ( raw.m_buttons & in_duck ) ) ? k_duck_crop : 1.f ) ) {
 		drop( );
 		cmd->m_forward_move = raw.m_forward_move;
@@ -842,6 +843,13 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	// because the remaining catch candidates could not be evaluated.
 	if ( sims_left( ) <= 0 )
 		have_strafe = false;
+	/* air align authored this cmd ( its guide parks you off the face by the seam crossing ): tb only sends a proven pin / bounce. its own park,
+	   unstick and wall strafe pressed closing on top of the guide = the overshoots ( log 22:09: TB K at gap 1.5 right after air align's H, past
+	   the face 26x ). air align lets go once flush ( why=flush ), the park takes the last ulps from there */
+	if ( g_air_align_owns ) {
+		log( );
+		return;
+	}
 	if ( have_strafe && gap > k_touch ) {
 		send_strafe( );
 		return;

@@ -48,13 +48,17 @@ namespace n_es
 	};
 	/* ledge: vertical face n . xy = d ( n out toward the hull, z 0 ), its top, along = xy . ( -n.y, n.x ). prop = a vphysics / entity hit read it,
 	   brush = a world brush hit read it. both = a prop flush with a brush ( nuke trim in clip ): which one a sweep meets first is a float tie */
+	/* vtop = the TOP read vphysics: the crossing meets the prop, a brush face under it never gives a box pin ( nuke roof trim 2313 top -224 on
+	   brush 5987: log 11-28 every beside arrival pin=0, only over the top pinned ) */
 	struct edge_t {
 		v3 n{ };
 		float d = 0.f, top = 0.f;
-		bool prop = false, brush = false;
+		bool prop = false, brush = false, vtop = false;
 	};
 	/* only vphysics: over the top pins only ( a beside hull whose move ends under the top misses it ), no lift, no stand up, no hold beside */
-	inline bool vphys( const edge_t& e ) { return e.prop && !e.brush; }
+	inline bool vphys( const edge_t& e ) { return ( e.prop && !e.brush ) || e.vtop; }
+	/* box physics at the top: the beside ulp pin, its arrival gaps, its phase */
+	inline bool box( const edge_t& e ) { return e.brush && !e.vtop; }
 
 	inline float ulp( const float a )
 	{
@@ -87,6 +91,7 @@ namespace n_es
 		}
 		o.prop  = o.prop || e.prop;
 		o.brush = o.brush || e.brush;
+		o.vtop  = o.vtop || e.vtop;
 	}
 	/* the gap's float grid: the coordinates the face normal reads, never under the hull half width's */
 	inline float face_ulp( const edge_t& e, const v3& o )
@@ -415,11 +420,8 @@ namespace n_es
 				for ( const float o : { -0.12f, -0.05f, -0.25f, -0.4f } )
 					gts[ ng++ ] = o;
 		}
-		if ( e.brush )
-			ng += arrival_gaps( f0x, u, axial, gts + ng );
-		else
-			for ( const float o : { 2.f * u, 4e-3f } )
-				gts[ ng++ ] = o;
+		/* every surface flies the beside gaps ( a prop too: its sims say if the engine pins it ) */
+		ng += arrival_gaps( f0x, u, axial, gts + ng );
 		/* a brush's over the top tail stays unscaled: lab 128t diagonal brush rows lost 1-2 first catches scaled */
 		if ( !e.prop )
 			for ( const float o : { -0.12f, -0.05f, -0.25f } )
@@ -438,8 +440,9 @@ namespace n_es
 			if ( !e1.walk || e1.ground || !crossing( e.top, e1.o.z, e1.v.z, off, w.pin, w.dt, k, f0 ) || k != 0 || f0 < k_min_frac )
 				continue;
 			const float g1 = gap( e, e1.o, h );
-			/* over the top the tick before must END 2u+ over it: CategorizePosition's probe grounds anything closer */
-			if ( gt > 0.f ? !( g1 > 0.f && g1 < k_eps ) : !( g1 < 0.f && e1.o.z > e.top + 2.f ) )
+			/* over the top the tick before must END ungrounded over it ( CategorizePosition's 2u probe: e1.ground above ). the sim says, no fixed 2u:
+			   log 22:09 hk 1.99 / 2.00 never flew an over the top arrival */
+			if ( gt > 0.f ? !( g1 > 0.f && g1 < k_eps ) : !( g1 < 0.f && e1.o.z > e.top ) )
 				continue;
 			if ( !w.save( 0 ) )
 				return false;
@@ -536,8 +539,11 @@ namespace n_es
 			absorb( out, e );
 			return out.prop != f.prop || out.brush != f.brush || out.d != f.d || out.top != f.top ? 1 : 0;
 		}
-		if ( !top_at( w, e, h, t.end, f.top + 1.f, f.top - 1.f, e.top ) || fabsf( e.top - f.top ) >= k_ztol )
+		hit_t th;
+		if ( !top_at( w, e, h, t.end, f.top + 1.f, f.top - 1.f, e.top, &th ) || fabsf( e.top - f.top ) >= k_ztol )
 			return 0;
+		if ( th.vp )
+			e.prop = e.vtop = true;
 		e.d = ( t.d - t.n.z * e.top ) / l;
 		out = e;
 		return 1;
@@ -582,10 +588,10 @@ namespace n_es
 			hit_t th;
 			bool ok = top_at( w, e, h, s.o, s.o.z + 1.f, z_lo, e.top, &th ) || top_at( w, e, h, t.end, s.o.z + 1.f, z_lo, e.top, &th );
 			/* the feet cross the TOP: a vphysics top on a flush brush face ( nuke roof trim 2313 on brush 5987: face -240..-228 brush, top -224 prop,
-			   world won the face tie ) flies the prop arrivals too ( log 11-28: 5 / 5 box arrivals pin=0 ). brush kept: a flush top reads either
-			   way ( lab mix: clearing it lost box catches ) */
+			   world won the face tie ) flies the prop arrivals only ( log 11-28: every box arrival pin=0 there ). a vphysics read stops up to 1/32
+			   short = a prop flush on a brush top still wins the trace: the move meets the prop */
 			if ( ok && th.vp )
-				e.prop = true;
+				e.prop = e.vtop = true;
 			if ( ok ) {
 				/* a face a hair off vertical ( vphysics ): its plane at the top's height. a floor 2u beside the top = nothing to eb off ( displacement
 				   triangle box sides on terrain ): never a candidate, no guide, no hold */
@@ -819,7 +825,7 @@ namespace n_es
 				   FinishDuck, duck speed for this release + that press */
 				int ks   = -1;
 				float fs = 0.f;
-				if ( !vphys( f ) && s.duck && e.k >= 4 && s.o.z - f.top > 9.5f && w.duck_speed >= 5.5f &&
+				if ( s.duck && e.k >= 4 && s.o.z - f.top > 9.5f && w.duck_speed >= 5.5f &&
 				     crossing( f.top, s.o.z - 9.f, s.v.z, hst.maxs.z * 0.5f, w.pin, w.dt, ks, fs ) && ks >= 3 && fs >= k_min_frac &&
 				     w.now + static_cast< float >( ks + 2 ) * w.dt >= w.last_duck + w.duck_gap ) {
 					const es_guide_t gq = es_guide( e.g - e.hs, e.g, -e.hs, e.cl, vxy, ks, a_st, in.turn, in.reach, e.mine, true, w.dt );
@@ -828,16 +834,28 @@ namespace n_es
 					const v3 pq         = mk( s.o.x + s.v.x * tq, s.o.y + s.v.y * tq, s.o.z );
 					float t3            = 0.f;
 					edge_t fq;
+					/* the standing hull reaches the face: a ledge over this one on its side ( chain: the one just dropped off, same plane or out ) holds
+					   a taller head back from it, ducked clears it first ( lab ER_CHAIN 96 -1: Q stood up, head over the upper ledge till kc 2 ) */
+					const auto reaches = [ & ] {
+						const float gr = e.g - 2.f * k_eps;
+						if ( gr <= 0.f )
+							return true;
+						const v3 o = mk( s.o.x, s.o.y, s.o.z - 9.f );
+						hit_t t;
+						w.trace( o, mk( o.x - f.n.x * gr, o.y - f.n.y * gr, o.z ), hst.mins, hst.maxs, t );
+						return !t.start_solid && t.frac >= 1.f;
+					};
 					e.upq  = gq.act != 'F' && top_at( w, f, hst, pq, s.o.z + 1.f, f.top - 1.f, t3 ) && fabsf( t3 - f.top ) < k_ztol &&
-					        !floor_near( w, f, hst, along( f, pq ) ) && face_at( w, f, hst, pq, fq ) >= 0;
+					        !floor_near( w, f, hst, along( f, pq ) ) && face_at( w, f, hst, pq, fq ) >= 0 && reaches( );
 					e.qact = gq.act;
 					e.qv   = gq.v;
 				}
 				/* a prop pins over the top then out ( vphysics, log 11-20 ): the crossing must START 2u+ over the top, else CategorizePosition grounds the
 				   tick before. a ground jump beside a curb always crosses at the same height: an air duck / unduck ( feet +9 / -9 ) moves that phase.
-				   a brush read too with a box phase: no flip ( the box beside pin needs this stance ) */
+				   box physics at the top with a box phase: no flip ( the box beside pin needs this stance ). a vphysics top on a brush face flips
+				   ( log 11-28 nuke trim -224: hk 1.83 / 1.49, box phase blocked the flip, every beside arrival pin=0 ) */
 				bool flip_ok = false;
-				if ( f.prop && !( f.brush && e.f0 >= k_min_frac ) && e.k >= 3 && e.hk <= 2.05f ) {
+				if ( f.prop && !( box( f ) && e.f0 >= k_min_frac ) && e.k >= 3 && e.hk <= 2.05f ) {
 					const hull_t hf = w.hull( !s.duck );
 					int kf          = -1;
 					float ff = 0.f, zf = 0.f;
@@ -859,7 +877,9 @@ namespace n_es
 					e.mine = false;
 				/* a box crossing whose feet start inside the top's 1/32 band hits it at fraction 0 ( MINIMUM_MOVE_FRACTION ): no arrival pin. read both
 				   ways: either kind may pin, the sims pick */
-				const bool phase = ( f.brush && e.f0 >= k_min_frac ) || ( f.prop && ( e.hk > 2.05f || e.flip ) );
+				/* user 11-28 "guide you to the props like any other surface": a prop crossing too low for the over the top pin is guided in like a
+				   brush ( beside arrivals flown, the engine sims decide, only a proven pin is sent ) */
+				const bool phase = e.f0 >= k_min_frac || ( f.prop && ( e.hk > 2.05f || e.flip ) );
 				const bad_t* b   = bad_of( m, f, s.duck );
 				if ( !b )
 					b = bad_of( m, raw[ i ], s.duck );
@@ -924,8 +944,8 @@ namespace n_es
 				return;
 			char buf[ 384 ];
 			snprintf( buf, sizeof( buf ),
-			          "ESURF: act=%c why=%c top=%.4f n=%.4f %.4f d=%.4f prop=%d hk=%.2f gap=%.3e kc=%d f0=%.4f close=%.4f sims=%d vz=%.2f xy=%.1f duck=%d own=%d pos=%.2f %.2f %.3f loss=%.1f n_c=%d",
-			          act, why, f.top, f.n.x, f.n.y, f.d, f.prop ? ( f.brush ? 2 : 1 ) : 0, e.hk, e.g, e.k, e.f0, e.cl, w.used( ) - sims0, s.v.z, vxy, s.duck ? 1 : 0, m.own ? 1 : 0, s.o.x, s.o.y,
+			          "ESURF: act=%c why=%c top=%.4f n=%.4f %.4f d=%.4f prop=%d vt=%d hk=%.2f gap=%.3e kc=%d f0=%.4f close=%.4f sims=%d vz=%.2f xy=%.1f duck=%d own=%d pos=%.2f %.2f %.3f loss=%.1f n_c=%d",
+			          act, why, f.top, f.n.x, f.n.y, f.d, f.prop ? ( f.brush ? 2 : 1 ) : 0, f.vtop ? 1 : 0, e.hk, e.g, e.k, e.f0, e.cl, w.used( ) - sims0, s.v.z, vxy, s.duck ? 1 : 0, m.own ? 1 : 0, s.o.x, s.o.y,
 			          s.o.z, e.loss, nc );
 			w.note( act, buf );
 		};
@@ -995,7 +1015,8 @@ namespace n_es
 			if ( !in.eb_guide && find_pin( w, f, h, s, [ & ] { w.reset( ); }, e.u, mv ) )
 				return own( 'C', mv, true );
 			/* standing: an air duck lifts the feet 9 ( FinishDuck ), the fall back is a second arrival. the sim says if the engine lets the duck in.
-			   never on a prop: the 9u fall back steps < 2u, its over the top pin needs more */
+			   never on a vphysics top: its fall back crosses 0.24u up, beside only ( log 22:09: 8 prop lifts, 0 second pins; 96 beside arrival sims
+			   on vphysics tops, 0 pins ) */
 			/* closing 0 first, then 1..3 ulps out ( the drop's freeze steps ): a diagonal pin leaves the hull corner on the plane ( gap -8e-6 ), the
 			   lift there reads over the top. lab 135 deg stand 39 -> 2nd pins */
 			if ( !in.eb_guide && !s.duck && !vphys( f ) ) {

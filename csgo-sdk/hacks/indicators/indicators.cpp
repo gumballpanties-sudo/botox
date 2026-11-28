@@ -1514,6 +1514,31 @@ static slide_dir_t key_slide_dir( const int fallback, const float rolled )
 	                                                                                        : GET_VARIABLE( g_variables.m_key_indicators_smooth_angle, float ) );
 }
 
+/* drive by: leave out the far side, spawn point mirrored through the slot ( same line, keeps going ) */
+static ImVec2 drive_by_exit( const ImVec2& back, const float tx, const float ty )
+{
+	return ImVec2( 2.f * tx - back.x, 2.f * ty - back.y );
+}
+
+static slide_dir_t drive_by_dir( slide_dir_t d )
+{
+	d.m_ux = -d.m_ux;
+	d.m_uy = -d.m_uy;
+	return d;
+}
+
+static bool key_drive_by( )
+{
+	return GET_VARIABLE( g_variables.m_key_indicators_smooth_drive_by, bool );
+}
+
+/* exit unit for a removing tag */
+static slide_dir_t key_exit_dir( const int fallback, const float rolled )
+{
+	const slide_dir_t d = key_slide_dir( fallback, rolled );
+	return key_drive_by( ) ? drive_by_dir( d ) : d;
+}
+
 /* pre speed sits right of center: left = same run mirrored around its slot tx, never across the number */
 static float slide_run_x( const slide_dir_t& d, const float right_x, const float tx )
 {
@@ -1594,7 +1619,9 @@ static void keybinds_smooth( const std::vector< key_pending_t >& pending, ImFont
 		const slide_dir_t dir = key_slide_dir( fallback, t.m_angle );
 		const float primary = !dir.m_axis_y ? ( t.m_spawn_x != 0.f ? t.m_spawn_x : slide_spawn_x( dir, smooth_spawn_x( live_count( ) ), t.m_size.x ) )
 		                                    : ( t.m_spawn_y != 0.f ? t.m_spawn_y : t.m_y + ( dir.m_side == smooth_origin_top ? -drop : drop ) );
-		const ImVec2 to     = slide_from( dir, t.m_target_x, t.m_target_y, primary );
+		ImVec2 to           = slide_from( dir, t.m_target_x, t.m_target_y, primary );
+		if ( key_drive_by( ) )
+			to = drive_by_exit( to, t.m_target_x, t.m_target_y );
 		t.m_target_x        = to.x;
 		t.m_target_y        = to.y;
 	};
@@ -1723,7 +1750,7 @@ static void keybinds_smooth( const std::vector< key_pending_t >& pending, ImFont
 	for ( auto it = s_smooth_tags.begin( ); it != s_smooth_tags.end( ); ) {
 		smooth_tag_t& t = *it;
 
-		smooth_tag_step( t, visible > 1, now, dt, key_slide_dir( fallback, t.m_angle ), center );
+		smooth_tag_step( t, visible > 1, now, dt, key_exit_dir( fallback, t.m_angle ), center );
 
 		t.m_detect = rido_lerp( t.m_detect, t.m_target_detect, k_detect_smooth, dt );
 
@@ -1950,7 +1977,9 @@ static void keybinds_kamibebra( const std::vector< key_pending_t >& pending, ImF
 		const slide_dir_t dir = key_slide_dir( smooth_origin_right, t.m_angle );
 		const float primary   = !dir.m_axis_y ? ( t.m_spawn_x != 0.f ? t.m_spawn_x : slide_spawn_x( dir, smooth_spawn_x( live_count( ) ), t.m_size.x ) )
 		                                    : t.m_target_y + drop;
-		const ImVec2 to     = slide_from( dir, t.m_target_x, t.m_target_y, primary );
+		ImVec2 to             = slide_from( dir, t.m_target_x, t.m_target_y, primary );
+		if ( key_drive_by( ) )
+			to = drive_by_exit( to, t.m_target_x, t.m_target_y );
 		t.m_target_x        = to.x;
 		t.m_target_y        = to.y;
 	};
@@ -2046,7 +2075,7 @@ static void keybinds_kamibebra( const std::vector< key_pending_t >& pending, ImF
 
 		float position_smooth = center ? k_smooth_center : k_position;
 		if ( t.m_removing && visible > 1 && !center ) {
-			const slide_dir_t dir = key_slide_dir( smooth_origin_right, t.m_angle );
+			const slide_dir_t dir = key_exit_dir( smooth_origin_right, t.m_angle );
 			const float to_go     = ( t.m_target_x - t.m_x ) * dir.m_ux + ( t.m_target_y - t.m_y ) * dir.m_uy;
 			const float total     = std::max( std::round( s ), std::fabs( to_go ) + 220.f * s );
 			const float remaining = std::clamp( to_go / total, 0.f, 1.f );
@@ -2618,6 +2647,7 @@ struct speed_pair_opts_t {
 	int m_smooth_origin  = smooth_origin_auto;
 	float m_smooth_angle = 0.f;
 	bool m_smooth_random = false; /* pre rolls its own angle each show */
+	bool m_drive_by      = false; /* pre leaves out the far side */
 };
 
 static void speed_pair( speed_pair_state_t& st, const int style, const char* anim_key, const std::string& main_text, const std::string& pre_value,
@@ -2736,7 +2766,8 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 				}
 				k.m_pre_off = k.m_pre_slide;
 			}
-			const ImVec2 off_to = k.m_pre_removing ? ( center ? mid_off : k.m_pre_slide ) : ImVec2( 0.f, 0.f );
+			const ImVec2 back   = opts.m_drive_by ? ImVec2( -k.m_pre_slide.x, -k.m_pre_slide.y ) : k.m_pre_slide;
+			const ImVec2 off_to = k.m_pre_removing ? ( center ? mid_off : back ) : ImVec2( 0.f, 0.f );
 			const float off_rate = center ? k_smooth_center : 9.5f;
 			k.m_pre_off.x        = rido_lerp( k.m_pre_off.x, off_to.x, off_rate, dt );
 			k.m_pre_off.y        = rido_lerp( k.m_pre_off.y, off_to.y, off_rate, dt );
@@ -2830,6 +2861,8 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 				const float primary = !dir.m_axis_y ? ( p.m_spawn_x != 0.f ? p.m_spawn_x : slide_run_x( dir, smooth_spawn_x( 2 ), p.m_x ) )
 				                                    : ( p.m_spawn_y != 0.f ? p.m_spawn_y : p.m_y + drop );
 				to                  = slide_from( dir, p.m_x, pre_y, primary );
+				if ( opts.m_drive_by )
+					to = drive_by_exit( to, p.m_x, pre_y );
 			}
 			p.m_target_x   = to.x;
 			p.m_target_y   = to.y;
@@ -2846,7 +2879,7 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 
 		smooth_tag_step( m, false, now, dt, { }, center );
 		if ( s.m_has_pre )
-			smooth_tag_step( p, p.m_opacity > 0.01f, now, dt, dir, center );
+			smooth_tag_step( p, p.m_opacity > 0.01f, now, dt, opts.m_drive_by ? drive_by_dir( dir ) : dir, center );
 
 		const float main_x = std::round( m.m_x + 0.2f );
 		push( false, c_vector_2d( main_x, std::round( m.m_y ) ), main_text, color, shadow_alpha );
@@ -3061,7 +3094,8 @@ void n_indicators::impl_t::velocity( const bool on_ground )
 	            { GET_VARIABLE( g_variables.m_velocity_indicator_pre_layout, int ), GET_VARIABLE( g_variables.m_velocity_indicator_pre_scale, float ),
 	              GET_VARIABLE( g_variables.m_velocity_indicator_pre_align, int ), took_off, false,
 	              GET_VARIABLE( g_variables.m_velocity_indicator_smooth_origin, int ), GET_VARIABLE( g_variables.m_velocity_indicator_smooth_angle, float ),
-	              GET_VARIABLE( g_variables.m_velocity_indicator_smooth_random_angle, bool ) } );
+	              GET_VARIABLE( g_variables.m_velocity_indicator_smooth_random_angle, bool ),
+	              GET_VARIABLE( g_variables.m_velocity_indicator_smooth_drive_by, bool ) } );
 
 	if ( this->m_indicator_data.m_tick_prev_velocity + 5 < g_interfaces.m_global_vars_base->m_tick_count ) {
 		this->m_indicator_data.m_last_velocity      = velocity;
@@ -3107,7 +3141,8 @@ void n_indicators::impl_t::stamina( const bool on_ground )
 	            GET_VARIABLE( g_variables.m_stamina_indicator_scale, float ),
 	            { GET_VARIABLE( g_variables.m_stamina_indicator_pre_layout, int ), GET_VARIABLE( g_variables.m_stamina_indicator_pre_scale, float ),
 	              GET_VARIABLE( g_variables.m_stamina_indicator_pre_align, int ), this->m_indicator_data.m_last_on_ground_stamina && !on_ground, false,
-	              GET_VARIABLE( g_variables.m_stamina_indicator_smooth_origin, int ), GET_VARIABLE( g_variables.m_stamina_indicator_smooth_angle, float ) } );
+	              GET_VARIABLE( g_variables.m_stamina_indicator_smooth_origin, int ), GET_VARIABLE( g_variables.m_stamina_indicator_smooth_angle, float ), false,
+	              GET_VARIABLE( g_variables.m_stamina_indicator_smooth_drive_by, bool ) } );
 
 	if ( this->m_indicator_data.m_tick_prev_stamina + 5 < g_interfaces.m_global_vars_base->m_tick_count ) {
 		this->m_indicator_data.m_last_stamina      = stamina;

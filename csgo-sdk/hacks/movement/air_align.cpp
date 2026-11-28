@@ -303,13 +303,13 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 	const float vz0  = land_tick ? vel.m_z : vz_end - 2.f * pin;
 	const float z0   = land_tick ? org.m_z : z_end - ipt * ( vz_end - pin );
 	const float crop = duck_cmd || end_duck ? k_duck_crop : 1.f;
-	/* a fall plan bets on a hop on the first ground tick: autohop ( bunny hop / sv_autobunnyhopping ) with your jump key down ( raw: bunny hop
-	   strips it in the air ), not under delay hop / the jb key. a manual scroll hop is unknown ahead = no fall plan */
+	/* a fall plan bets on a hop on the first ground tick, every fall ( user 11-28 "plan every fall": log 18:39 every tb try = rise:hop, a style 0
+	   jb / delay hop bind reads live forever ). a wrong bet = a press toward the wall, then you land. bits stay in the no plan log */
 	const bool hop_j  = ( m_user_buttons_raw & in_jump ) != 0;
 	const bool hop_b  = GET_VARIABLE( g_variables.m_bunny_hop, bool ), hop_a = g_convars.float_or( HASH_BT( "sv_autobunnyhopping" ), 0.f ) != 0.f;
 	const bool hop_dh = GET_VARIABLE( g_variables.m_delay_hop, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_delay_hop_key, key_bind_t ) );
 	const bool hop_jb = GET_VARIABLE( g_variables.m_jump_bug, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_jump_bug_key, key_bind_t ) );
-	const bool hop    = hop_j && ( hop_b || hop_a ) && !hop_dh && !hop_jb;
+	constexpr bool hop = true;
 
 	const float turn      = std::clamp( GET_VARIABLE( g_variables.m_air_align_delta_strafe, float ), 0.f, 15.f );
 	const float reach     = std::clamp( GET_VARIABLE( g_variables.m_air_align_reach, float ), 0.f, 64.f );
@@ -351,6 +351,10 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		const float target = p.pos.m_z + p.aa_dz - ( p.aa_kind == air_align_tb_head ? tall : 0.f );
 		const bool rise    = p.aa_kind == air_align_tb_rise;
 		int kc             = aal_ticks_to( z0, vz0, pin, ipt, target, rise );
+		/* tb rise past its rising crossing: the tb on a tiny step is a BOUNCE, feet meet the seam falling ( user 11-28; log 21:37 x -1048
+		   vz -252 -> +249 ): this arc's falling crossing is the deadline. never coming back down through it = the next bhop's plan below */
+		if ( rise && kc < 0 )
+			kc = aal_ticks_to( z0, vz0, pin, ipt, target, false );
 		const c_vector& n  = p.aa_n;
 		const float gap    = es_hull_gap( org, n, p.aa_d, mins, maxs );
 		/* tb rise on a small ledge: crossed 1-2 ticks after takeoff, no air tick to align in ( log 11-18 mirage 8u step, 10 bhops: rise every
@@ -518,7 +522,32 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		move_fix_to_yaw( rad2deg( std::atan2f( py, px ) ), c );
 		return c;
 	};
-	c_user_cmd out = best.act == 'D' || best.act == 'U' ? turn_cmd( best.v ) : press( best.v );
+	/* user 11-28 "make air align use delta strafe": every closing change ( K / S / H / the v brake ) turns your velocity when one tick of air
+	   accel square to it reaches it ( same closing, speed kept: a straight press brakes a run at the wall ). out of reach ( running straight at
+	   the wall, into ~ 0 ) = the press */
+	const auto steer = [ & ]( const float v_t ) {
+		const float dv = v_t - best.v_old;
+		if ( turn > 0.f && vxy > 30.f && dv != 0.f ) {
+			const float into = std::sqrt( std::max( vxy * vxy - best.v_old * best.v_old, 0.f ) ) / vxy;
+			if ( std::fabsf( dv ) <= std::min( 30.f, authority ) * into )
+				return turn_cmd( dv );
+		}
+		return press( v_t );
+	};
+	c_user_cmd out = best.act == 'D' || best.act == 'U' ? turn_cmd( best.v ) : steer( best.v );
+	/* brake guard: the closing this tick leaves must still stop by the standoff under a full straight brake ( 0.9 authority a tick ), else brake
+	   now ( log 22:09: D / S ran closing to 60..88 u/s at 2..14u, the turn brake it banked on came late, past the face 26x ) */
+	{
+		const float c1 = best.act == 'D' || best.act == 'U' ? best.v_old + best.v : best.v;
+		const float r = std::max( best.gap - best.h, 0.f ), a = 0.9f * authority;
+		const float kk = std::floor( ( std::sqrt( 1.f + 8.f * r / ( a * ipt ) ) - 1.f ) * 0.5f );
+		const float v_stop = r / ( ( kk + 1.f ) * ipt ) + kk * a * 0.5f;
+		if ( c1 > 0.f && c1 > v_stop + 1e-3f ) {
+			best.v   = std::max( v_stop, best.v_old - authority );
+			best.act = 'B';
+			out      = press( best.v );
+		}
+	}
 
 	/* flown first: lands = hands off, closing past half the standoff = brake on the normal ( why=v ) */
 	char why = '-';
@@ -538,7 +567,7 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 	if ( lip )
 		why = 'j';
 	else if ( ge < best.gap && ge < best.lo + 0.5f * ( best.h - best.lo ) ) {
-		out = press( 0.f );
+		out = steer( 0.f );
 		why = 'v';
 	} else if ( keep )
 		why = 'l';
