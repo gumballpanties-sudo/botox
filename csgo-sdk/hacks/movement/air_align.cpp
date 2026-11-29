@@ -559,7 +559,10 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 	const float ge           = es_hull_gap( local->get_origin( ), n, best.d, mins, maxs );
 	/* a pj point's landing on its lip top IS the pj: that cmd is sent as planned. a tb rise's fall plan lands as planned on the floor: its
 	   press holds the closing into the takeoff ( twin: you pressing on that tick instead = 2146 / 2304 rows hit the face ) */
-	const bool lip  = gnd && pt.aa_kind == air_align_pj && std::fabsf( local->get_origin( ).m_z - pt.pos.m_z ) < 0.05f;
+	/* lip = grounded 0..2u over the dot: CategorizePosition's 2u probe grounds without moving the feet ( log 11-29 mirage pj -177.97: END -175.9
+	   read "land", released, tb's park ducked that cmd ( feet +9 ) = no landing, then a head seam bounce, 4 / 6 runs ) */
+	const float lz  = local->get_origin( ).m_z - pt.pos.m_z;
+	const bool lip  = gnd && pt.aa_kind == air_align_pj && lz > -0.05f && lz < 2.f;
 	const bool keep = gnd && best.fall && ge > 0.f && local->get_move_type( ) == e_move_types::move_type_walk;
 	g_prediction.restore_entity_to_predicted_frame( frame );
 	if ( gnd && !lip && !keep )

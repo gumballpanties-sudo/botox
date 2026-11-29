@@ -816,6 +816,17 @@ namespace n_es
 					                          : es_guide( e.hs - e.g, 0.f, -1e9f, -e.cl, vxy, e.k, auth, in.turn, in.reach, e.mine, true, w.dt, true );
 					if ( e.g <= 0.f )
 						gd.v = -gd.v;
+					/* act L: too fast to park ( log 11-29 mirage corner -40: kc 5 gap 15 closing 197, F -> H braked, kc 0 bracket gone ). one closing
+					   c from now: kc 1 gap inside A's brake range ( G / k <= c <= ( G + a ) / k ), and a failed A bails beside: max brake at kc 1 + kc 0
+					   touches after f0 ( c < ( G + a ( 1 + 2 f0 ) ) / ( k + f0 ) ), else you land on the top. reachable this tick. lab: aiming kc 0's
+					   bracket direct or proving kc 1 closings there ( mid tick touches ) caught less: beside pins want a few ulp start */
+					if ( e.g > 0.f && gd.act == 'F' ) {
+						const float G = e.g / w.dt, kf = static_cast< float >( e.k );
+						const float c_lo = std::max( G / kf, e.cl - auth );
+						const float c_hi = std::min( { ( G + auth ) / kf, ( G + auth * ( 1.f + 2.f * e.f0 ) ) / ( kf + e.f0 ) - 1.f, std::max( e.cl, std::min( e.cl + auth, 30.f ) ) } );
+						if ( c_lo <= c_hi )
+							gd = { 'L', 0.5f * ( c_lo + c_hi ) };
+					}
 					e.act = gd.act;
 					e.v   = gd.v;
 				} else

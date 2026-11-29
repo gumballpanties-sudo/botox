@@ -218,6 +218,30 @@ namespace n_perf
 		}
 	}
 
+	/* spike lines skip every fast frame, so a steady per-frame cost at high fps never shows: once a second, averages */
+	inline long long s_sum[ zone_max ]{ };
+	inline long long s_sum_frame        = 0ll;
+	inline int s_sum_count              = 0;
+	inline unsigned long long s_avg_due = 0ull;
+
+	inline void write_avg( )
+	{
+		const double frames = static_cast< double >( s_sum_count );
+		const double total  = ms( s_sum_frame );
+
+		char line[ 1024 ];
+		int length = snprintf( line, sizeof( line ), "PERFAVG: fps=%.0f frame=%.3fms", frames * 1000.0 / total, total / frames );
+
+		for ( int i = 0; i < zone_max && length >= 0 && length < static_cast< int >( sizeof( line ) ); ++i )
+			if ( const double zone_ms = ms( s_sum[ i ] ) / frames; zone_ms >= 0.005 )
+				length += snprintf( line + length, sizeof( line ) - length, " %s=%.3f", zone_name( i ), zone_ms );
+
+		if ( FILE* f = file( ) ) {
+			fprintf( f, "%s\n", line );
+			flush_on_timer( );
+		}
+	}
+
 	inline void cmd_begin( ) { s_cmd_start = now( ); }
 
 	inline void cmd_end( )
@@ -241,6 +265,22 @@ namespace n_perf
 		if ( s_frame_start ) {
 			if ( const double frame_ms = ms( stamp - s_frame_start ); frame_ms >= BOTOX_PERF_FRAME_MS )
 				write_line( "frame", frame_ms );
+
+			s_sum_frame += stamp - s_frame_start;
+			for ( int i = 0; i < zone_max; ++i )
+				s_sum[ i ] += s_frame[ i ];
+			++s_sum_count;
+
+			if ( const unsigned long long tick = GetTickCount64( ); tick >= s_avg_due ) {
+				if ( s_avg_due && s_sum_frame > 0ll )
+					write_avg( );
+
+				s_avg_due   = tick + 1000ull;
+				s_sum_frame = 0ll;
+				s_sum_count = 0;
+				for ( auto& zone : s_sum )
+					zone = 0ll;
+			}
 		}
 
 		s_frame_start = stamp;

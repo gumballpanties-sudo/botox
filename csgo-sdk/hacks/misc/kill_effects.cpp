@@ -3096,7 +3096,13 @@ namespace
 		auto& list = *g_interfaces.m_client_entity_list;
 		std::erase_if( g_rag_watch, [ & ]( const rag_watch_t& w ) { return cur < w.m_since || list.get< c_base_entity >( w.m_index ) != w.m_entity; } );
 
-		for ( int i = 1; i <= list.get_highest_entity_index( ); i++ ) {
+		/* whole entity list walk: 20 hz, not every paint frame. samples time from detection, so a late find only shifts them */
+		static float next_scan = 0.f;
+		const bool scan        = cur >= next_scan || cur + 1.f < next_scan;
+		if ( scan )
+			next_scan = cur + 0.05f;
+
+		for ( int i = 1; scan && i <= list.get_highest_entity_index( ); i++ ) {
 			const auto entity = list.get< c_base_entity >( i );
 			if ( !entity )
 				continue;

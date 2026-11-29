@@ -184,9 +184,16 @@ long n_detoured_functions::overlay_end_scene( IDirect3DDevice9* device, long( __
 	/* pressure before the oom: warn on each level change, botox's big asks read n_va_watch::level / room_for */
 	static unsigned long long s_va_next = 0ull;
 	static int s_va_level              = n_va_watch::level_ok;
+	static bool s_ballast_dropped      = false;
 	if ( const unsigned long long now = GetTickCount64( ); now >= s_va_next ) {
-		s_va_next       = now + 1000ull;
 		const int level = n_va_watch::sample( );
+		s_va_next       = now + ( level == n_va_watch::level_ok ? 1000ull : 250ull ); // map load eats 150 mb inside a second
+		if ( level == n_va_watch::level_critical && n_va_ballast::left( ) ) {
+			const int dropped = n_va_ballast::drop( );
+			s_ballast_dropped = true;
+			botox_dbg_log( "VA: critical, dropped %d ballast chunks ( %u mb ) for driver maps", dropped,
+			               static_cast< unsigned >( ( dropped * n_va_ballast::k_chunk_bytes ) >> 20 ) );
+		}
 		if ( level != s_va_level ) {
 			const unsigned free_mb = n_va_watch::g_free_mb.load( ), hole_mb = n_va_watch::g_hole_mb.load( );
 			botox_dbg_log( "VA: level %d -> %d free=%u mb hole=%u mb", s_va_level, level, free_mb, hole_mb );
@@ -204,9 +211,11 @@ long n_detoured_functions::overlay_end_scene( IDirect3DDevice9* device, long( __
 		}
 	}
 
-	/* rescues only come from the detour: none yet = maybe no detour, and chunks nobody hands back are just lost room */
+	/* chunks leave only by detour rescue or critical drop; re-take only at level ok so a drop can't flip back into critical.
+	   ponytail: stays short all session if game never gets back to ok, rescue room lost then */
 	static unsigned long long s_rearm_next = 0ull;
-	if ( s_rescues_seen > 0 && n_va_ballast::left( ) < n_va_ballast::k_chunks )
+	if ( ( s_rescues_seen > 0 || s_ballast_dropped ) && n_va_ballast::left( ) < n_va_ballast::k_chunks &&
+	     n_va_watch::level( ) == n_va_watch::level_ok )
 		if ( const unsigned long long now = GetTickCount64( ); now >= s_rearm_next ) {
 			s_rearm_next = now + 3000ull;
 			if ( n_va_ballast::rearm( ) )

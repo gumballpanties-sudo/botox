@@ -89,10 +89,19 @@ namespace n_va_ballast
 		return false;
 	}
 
+	/* critical pressure: every chunk back now. d3d lock / mapped view room is taken in kernel, never through the detour
+	   ( 11-29 map switch "failed to lock vertex buffer in CMeshDX8::LockVertexBuffer" died hole 29 mb, 3/3 chunks held ) */
+	inline int drop( )
+	{
+		int n = 0;
+		while ( give_one( ) )
+			++n;
+		return n;
+	}
+
 	inline void release( )
 	{
-		while ( give_one( ) ) {
-		}
+		drop( );
 		give_dump_room( );
 	}
 
