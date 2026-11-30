@@ -126,9 +126,9 @@ bool __fastcall n_detoured_functions::fire_event_intern( void* ecx, void* edx, g
 			const bool is_target  = picked && picked->m_revive;
 			const bool is_self    = victim_id == local_id;
 
-			if ( GET_VARIABLE( g_variables.m_auto_revive, bool ) && victim_id > 0 &&
-			     ( revive_mode == 0 || ( is_self && ( revive_mode == 1 || revive_mode == 3 ) ) ||
-			       ( is_target && ( revive_mode == 2 || revive_mode == 3 ) ) ) ) {
+			/* self = g_misc.auto_revive ( create_move ): a second send here double respawns */
+			if ( GET_VARIABLE( g_variables.m_auto_revive, bool ) && victim_id > 0 && !is_self &&
+			     ( revive_mode == 0 || ( is_target && ( revive_mode == 2 || revive_mode == 3 ) ) ) ) {
 				const std::string revive = "sm_respawn #" + std::to_string( game_event->get_int( "userid" ) );
 				g_interfaces.m_engine_client->execute_client_cmd( revive.c_str( ) );
 			}

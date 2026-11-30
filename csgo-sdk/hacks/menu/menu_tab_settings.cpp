@@ -838,28 +838,6 @@ void n_menu::impl_t::tab_fonts( )
 		menu_columns_end( );
 	};
 
-	/* chud + default hud: game font family | system font list */
-	const auto render_system_font_list = [ ]( std::string& font_var, char* buffer, const std::size_t buffer_size, ImGuiTextFilter& filter ) {
-		filter.Draw( "search for a font" );
-
-		if ( ImGui::BeginListBox( "##font list", ImVec2( 0.f, 300.f ) ) ) {
-			for ( const auto& iterator : g_chud.system_fonts( ) ) {
-				if ( filter.PassFilter( iterator.c_str( ) ) )
-					if ( ImGui::Selectable( iterator.c_str( ), HASH_RT( font_var.c_str( ) ) == HASH_RT( iterator.c_str( ) ) ) ) {
-						font_var = iterator;
-						const std::size_t len = ImMin( font_var.size( ), buffer_size - 1 );
-						std::memcpy( buffer, font_var.c_str( ), len );
-						buffer[ len ] = '\0';
-					}
-			}
-			ImGui::EndListBox( );
-		}
-	};
-
-	const auto font_family_input = [ ]( std::string& font_var, char* buffer, const std::size_t buffer_size ) {
-		text_buffer_sync( "font family", font_var, buffer, buffer_size );
-	};
-
 	switch ( this->m_subtab ) {
 	case 0: {
 		static ImGuiTextFilter indicator_font_search_filter{ };
@@ -882,15 +860,24 @@ void n_menu::impl_t::tab_fonts( )
 		menu_columns_begin( );
 
 		if ( menu_group_begin( "chud hud font" ) ) {
-			font_family_input( font_var, chud_font_buffer, sizeof( chud_font_buffer ) );
+			/* live like the default hud page: picked FILE -> fontconfig via g_hud_font queue, chud rebuilds */
+			text_buffer_sync( "font file", font_var, chud_font_buffer, sizeof( chud_font_buffer ) );
 
 			ImGui::SliderFloat( "font scale", &GET_VARIABLE( g_variables.m_chud_hud_font_scale, float ), 50.f, 150.f, "%.0f%%" );
-
 			ImGui::SliderFloat( "text nudge x", &GET_VARIABLE( g_variables.m_chud_hud_font_nudge_x, float ), -20.f, 20.f, "%.0f" );
 			ImGui::SliderFloat( "text nudge y", &GET_VARIABLE( g_variables.m_chud_hud_font_nudge_y, float ), -20.f, 20.f, "%.0f" );
 
-			if ( ImGui::Button( "register selected font (restart game after)", ImVec2( -1.f, 15.f ) ) )
-				g_chud.register_system_fonts( );
+			/* same var as the default hud page: hinting is panorama wide */
+			ImGui::Combo( "text quality", &GET_VARIABLE( g_variables.m_def_hud_font_quality, int ), "stock\0sharp (full hinting)\0smooth (light hinting)\0unhinted\0" );
+
+			if ( ImGui::Button( "apply again", ImVec2( -1.f, 15.f ) ) )
+				g_chud.reapply_font( );
+
+			if ( ImGui::Button( "back to stratum2", ImVec2( -1.f, 15.f ) ) ) {
+				font_var.clear( );
+				GET_VARIABLE( g_variables.m_chud_hud_font, int ) = 0;
+				chud_font_buffer[ 0 ] = '\0';
+			}
 
 			if ( ImGui::Button( "restore stock fonts.conf", ImVec2( -1.f, 15.f ) ) )
 				g_chud.restore_fonts_conf( );
@@ -899,8 +886,22 @@ void n_menu::impl_t::tab_fonts( )
 
 		menu_columns_next( );
 
-		if ( menu_group_begin( "font list" ) )
-			render_system_font_list( font_var, chud_font_buffer, sizeof( chud_font_buffer ), chud_font_search_filter );
+		if ( menu_group_begin( "font list" ) ) {
+			chud_font_search_filter.Draw( "search for a font" );
+
+			if ( ImGui::BeginListBox( "##font list", ImVec2( 0.f, 300.f ) ) ) {
+				for ( const auto& iterator : g_fonts.m_font_file_names ) {
+					if ( chud_font_search_filter.PassFilter( iterator.c_str( ) ) )
+						if ( ImGui::Selectable( iterator.c_str( ), HASH_RT( font_var.c_str( ) ) == HASH_RT( iterator.c_str( ) ) ) ) {
+							font_var             = iterator;
+							const std::size_t len = ImMin( font_var.size( ), sizeof( chud_font_buffer ) - 1 );
+							std::memcpy( chud_font_buffer, font_var.c_str( ), len );
+							chud_font_buffer[ len ] = '\0';
+						}
+				}
+				ImGui::EndListBox( );
+			}
+		}
 		menu_group_end( );
 
 		menu_columns_end( );
@@ -1297,7 +1298,7 @@ void n_menu::impl_t::cvars_page( )
 		n_misc::exec_cvars( );
 }
 
-/* this game version on both csgo app ids, vac hidden while insecure ( server_browser.cpp ); double click or join = connect on the
+/* both csgo app ids, one list, vac hidden while insecure ( server_browser.cpp ); double click or join = connect on the
    main thread */
 void n_menu::impl_t::servers_page( )
 {
@@ -1309,7 +1310,7 @@ void n_menu::impl_t::servers_page( )
 	static std::vector< int > rows;
 	static ImGuiTextFilter filter;
 	static bool cybershoke_only = false, hide_full = false, asked = false, stale = false;
-	static int hidden = 0, other_app = 0;
+	static int hidden = 0;
 	static std::string selected;
 	static double copied_at = -1.0;
 
@@ -1367,7 +1368,7 @@ void n_menu::impl_t::servers_page( )
 		if ( stale ) {
 			stale = false;
 			rows.clear( );
-			hidden = other_app = 0;
+			hidden = 0;
 			bool kept = false;
 			for ( int i = 0; i < static_cast< int >( servers.size( ) ); i++ ) {
 				const server_t& server = servers[ i ];
@@ -1383,7 +1384,6 @@ void n_menu::impl_t::servers_page( )
 				}
 				rows.push_back( i );
 				kept |= server.m_address == selected;
-				other_app += server.m_app_id != status.m_app_id;
 			}
 			if ( !kept )
 				selected.clear( ); /* join must never hit a row the list doesn't show */
@@ -1391,9 +1391,6 @@ void n_menu::impl_t::servers_page( )
 			const auto humans = []( const server_t& server ) { return ImMax( server.m_players - server.m_bots, 0 ); };
 			std::sort( rows.begin( ), rows.end( ), [ & ]( const int a, const int b ) {
 				const server_t &l = servers[ a ], &r = servers[ b ];
-				const bool l_own = l.m_app_id == status.m_app_id, r_own = r.m_app_id == status.m_app_id;
-				if ( l_own != r_own )
-					return l_own;
 				if ( humans( l ) != humans( r ) )
 					return humans( l ) > humans( r );
 				if ( l.m_ping != r.m_ping )
@@ -1405,10 +1402,8 @@ void n_menu::impl_t::servers_page( )
 		if ( status.m_no_steam )
 			ImGui::TextDisabled( "steam server list unavailable" );
 		else
-			ImGui::TextDisabled( "%s", std::format( "{} servers{}   {}{}{}", rows.size( ), status.m_refreshing ? "   searching..." : "",
-			                                        status.m_version.empty( ) ? "any version" : status.m_version,
-			                                        status.m_secure_allowed ? std::string( ) : std::format( "   {} vac hidden ( insecure )", hidden ),
-			                                        other_app ? "   dim = other csgo app" : "" )
+			ImGui::TextDisabled( "%s", std::format( "{} servers{}{}", rows.size( ), status.m_refreshing ? "   searching..." : "",
+			                                        status.m_secure_allowed ? std::string( ) : std::format( "   {} vac hidden ( insecure )", hidden ) )
 			                                   .c_str( ) );
 
 		/* no ScrollY table: its inner child is a fork BeginChild = name drawn as a title. headers sit above a plain
@@ -1457,11 +1452,6 @@ void n_menu::impl_t::servers_page( )
 							label.replace( at, 2, "# " );
 						label += "###" + server.m_address;
 
-						/* registered under the other csgo app id: listed, but its server may reject this client's ticket */
-						const bool other = server.m_app_id != status.m_app_id;
-						if ( other )
-							ImGui::PushStyleColor( ImGuiCol_Text, ImGui::GetStyleColorVec4( ImGuiCol_TextDisabled ) );
-
 						ImGui::TableNextRow( );
 						ImGui::TableNextColumn( );
 						/* double click joins only the row the first click picked: the list re-sorts under the cursor while it loads */
@@ -1477,9 +1467,6 @@ void n_menu::impl_t::servers_page( )
 						ImGui::Text( "%d/%d", ImMax( server.m_players - server.m_bots, 0 ), server.m_max_players );
 						ImGui::TableNextColumn( );
 						ImGui::Text( "%d", server.m_ping );
-
-						if ( other )
-							ImGui::PopStyleColor( );
 					}
 				}
 				ImGui::EndTable( );

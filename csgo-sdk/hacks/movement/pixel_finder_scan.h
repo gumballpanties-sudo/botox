@@ -74,13 +74,15 @@ namespace n_pf
 	}
 
 	constexpr float k_run_step   = 8.f;
-	constexpr int k_run_max      = 160;
-	constexpr int k_run_bisect   = 3;
+	constexpr int k_run_max      = 320;
+	constexpr int k_run_bisect   = 5;
+	constexpr int k_run_gap      = 2;
 
-	/* one found surf walked along its wall: next( ) = offset to test, feed( held ). ext[ 0 ] <= 0 <= ext[ 1 ] */
+	/* one found surf walked along its wall: next( ) = offset to test, feed( held ). ext[ 0 ] <= 0 <= ext[ 1 ].
+	   a miss ends a side only after `gap` more steps miss too: brush joints leave dead spots a few units wide mid surf */
 	struct run_t {
 		float ext[ 2 ]{ };
-		int dir = 0, k = 1, b = -1;
+		int dir = 0, k = 1, b = -1, miss = 0, gap = k_run_gap;
 		float lo = 0.f, hi = 0.f;
 
 		bool done( ) const { return dir > 1; }
@@ -97,10 +99,18 @@ namespace n_pf
 			if ( b < 0 ) {
 				if ( held ) {
 					ext[ dir ] = sgn( ) * k_run_step * static_cast< float >( k );
+					miss       = 0;
 					if ( ++k > k_run_max )
 						side_done( );
 					return;
 				}
+				if ( miss < gap && k < k_run_max ) {
+					++miss;
+					++k;
+					return;
+				}
+				k -= miss;
+				miss = 0;
 				lo = k_run_step * static_cast< float >( k - 1 );
 				hi = k_run_step * static_cast< float >( k );
 				b  = 0;

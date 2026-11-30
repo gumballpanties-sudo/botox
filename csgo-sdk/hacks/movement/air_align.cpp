@@ -46,12 +46,16 @@ static float aal_dist( const points_check_t& p, const c_vector& o )
 	return o.dist_to( c_vector( ax + bx * t, ay + by * t, p.pos.m_z ) );
 }
 
-/* along the wall ( n ) past the dot, or past the ps line's ends ( 0 = on it ) */
+/* along the wall ( n ) past the dot's face run ( never under 64u each way ), or past the ps line's ends. 0 = on it */
 static float aal_along( const points_check_t& p, const c_vector& n, const float x, const float y )
 {
+	constexpr float k_along = 64.f;
 	const float s = x * -n.m_y + y * n.m_x;
-	if ( !aal_len( p ) )
-		return s - ( p.pos.m_x * -n.m_y + p.pos.m_y * n.m_x );
+	if ( !aal_len( p ) ) {
+		const float s0 = p.pos.m_x * -n.m_y + p.pos.m_y * n.m_x;
+		const float a = p.aa_len_ok ? -k_along : std::min( p.aa_run_a, -k_along ), b = p.aa_len_ok ? k_along : std::max( p.aa_run_b, k_along );
+		return s - std::clamp( s, s0 + a, s0 + b );
+	}
 	const float sa = p.aa_len_a.m_x * -n.m_y + p.aa_len_a.m_y * n.m_x, sb = p.aa_len_b.m_x * -n.m_y + p.aa_len_b.m_y * n.m_x;
 	return s - std::clamp( s, std::min( sa, sb ), std::max( sa, sb ) );
 }
@@ -101,18 +105,34 @@ static bool aal_wall( points_check_t& p, c_base_entity* local, const bool debug 
 	p.aa_state = best < 0.25f ? 1 : 2;
 	p.aa_retry = now + 1.f;
 	p.aa_ledge = false;
+	p.aa_run_a = p.aa_run_b = 0.f;
 	if ( p.aa_state == 1 ) {
-		/* the same face 2u over the dot = a wall; nothing / another plane there = the dot sits on a ledge top */
-		const c_vector at( p.pos.m_x, p.pos.m_y, p.pos.m_z + 2.f );
-		trace_t tr{ };
-		ray_t ray( at + p.aa_n * 2.f, at - p.aa_n * 2.f );
-		tb_trace( ray, mask_playersolid, &filter, &tr );
-		p.aa_ledge = tr.m_start_solid || tr.m_fraction >= 1.f || tr.m_plane.m_normal.m_x * p.aa_n.m_x + tr.m_plane.m_normal.m_y * p.aa_n.m_y < 0.9999f ||
-		             std::fabsf( hull_plane_dist( tr, c_vector( 0.f, 0.f, 0.f ), c_vector( 0.f, 0.f, 0.f ) ) - p.aa_d ) > 0.25f;
+		const float zs = p.pos.m_z + p.aa_dz;
+		const c_vector t( -p.aa_n.m_y, p.aa_n.m_x, 0.f );
+		const auto missing = [ & ]( const float s, const float z ) {
+			const c_vector at( p.pos.m_x + t.m_x * s, p.pos.m_y + t.m_y * s, z );
+			trace_t tr{ };
+			ray_t ray( at + p.aa_n * 2.f, at - p.aa_n * 2.f );
+			tb_trace( ray, mask_playersolid, &filter, &tr );
+			return tr.m_start_solid || tr.m_fraction >= 1.f || tr.m_plane.m_normal.m_x * p.aa_n.m_x + tr.m_plane.m_normal.m_y * p.aa_n.m_y < 0.9999f ||
+			       std::fabsf( hull_plane_dist( tr, c_vector( 0.f, 0.f, 0.f ), c_vector( 0.f, 0.f, 0.f ) ) - p.aa_d ) > 0.25f;
+		};
+		/* the same face 2u over the seam = a wall; nothing / another plane there = a ledge top ( a tb rise dot is drawn up to 2.93 under its seam ) */
+		p.aa_ledge = missing( 0.f, zs + 2.f );
+		/* the face as it is at the dot ( under / over the seam ) walked along the wall: the trick runs its length ( lab 22 points: 87 - 100 % of it ) */
+		constexpr float k_run_step = 16.f, k_run_max = 512.f;
+		const bool under = missing( 0.f, zs - 0.5f ), over = missing( 0.f, zs + 0.5f );
+		if ( under != over )
+			for ( const float dir : { -1.f, 1.f } ) {
+				float s = 0.f;
+				while ( s < k_run_max && missing( dir * ( s + k_run_step ), zs - 0.5f ) == under && missing( dir * ( s + k_run_step ), zs + 0.5f ) == over )
+					s += k_run_step;
+				( dir < 0.f ? p.aa_run_a : p.aa_run_b ) = dir * s;
+			}
 	}
 	if ( debug )
-		botox_dbg_log( "AIRAL: wall %s pos=%.2f %.2f %.2f off=%.4f n=%.3f %.3f ledge=%d", p.aa_state == 1 ? "ok" : "none", p.pos.m_x, p.pos.m_y, p.pos.m_z, best,
-		               p.aa_n.m_x, p.aa_n.m_y, p.aa_ledge ? 1 : 0 );
+		botox_dbg_log( "AIRAL: wall %s pos=%.2f %.2f %.2f off=%.4f n=%.3f %.3f ledge=%d run=%.0f %.0f", p.aa_state == 1 ? "ok" : "none", p.pos.m_x, p.pos.m_y, p.pos.m_z,
+		               best, p.aa_n.m_x, p.aa_n.m_y, p.aa_ledge ? 1 : 0, p.aa_run_a, p.aa_run_b );
 	return p.aa_state == 1;
 }
 
@@ -202,19 +222,51 @@ static int aal_ticks_bhop( float z, float vz, const float pin, const float ipt, 
 	return rise < 0 ? -1 : land + 1 + rise;
 }
 
+/* closing v0 turned in `up` a tick to a cruise, braked `dn` a tick: the slowest cruise ( 24 steps up to cap ) that covers r in n ticks, stopped.
+   -1 = no park fits ( = the gate twin's park_cruise ) */
+static float aal_park_cruise( const float r, const float v0, const int n, const float up, const float dn, const float cap, const float ipt )
+{
+	if ( r <= 0.f || n < 1 || up <= 0.f || dn <= 0.f )
+		return -1.f;
+	const float lo = std::max( v0, 0.f );
+	for ( int i = 0; i <= 24; ++i ) {
+		const float vc = lo + ( cap - lo ) * static_cast< float >( i ) / 24.f;
+		if ( vc <= 0.f )
+			continue;
+		float v = v0, dist = 0.f;
+		int t = 0;
+		for ( ; v < vc && t < n; ++t ) {
+			v = std::min( v + up, vc );
+			dist += v * ipt;
+		}
+		while ( v > 0.f && t < n ) {
+			v = std::max( v - dn, 0.f );
+			dist += v * ipt;
+			++t;
+			if ( dist >= r )
+				break;
+		}
+		if ( v <= 0.f && dist <= r && dist + static_cast< float >( n - t ) * vc * ipt >= r )
+			return vc;
+		if ( cap <= lo )
+			break;
+	}
+	return -1.f;
+}
+
 /* edge surf's guide ( K park / D delta strafe / S stop-in-time ) against the point's wall: the hull parks h off the face, closing 0, before
-   it crosses the point z. auto align / tb run after and own the last ulps. ponytail: arrival along the wall gated at 64u, never steered */
+   it crosses the point z. auto align / tb run after and own the last ulps. ponytail: arrival along the wall gated to the face run, never steered */
 void n_movement::impl_t::air_align( c_user_cmd* cmd )
 {
 	constexpr float k_duck_crop = 0.34f;
 	constexpr float k_wish_max  = 450.f;
-	constexpr float k_along     = 64.f;
 	constexpr float k_len_slack = 2.f;
 	constexpr float k_jump_rise = 66.f; /* 57 jump + 9 air duck lift: a floor further under the seam never rises past it */
 	constexpr int k_move_keys   = in_forward | in_back | in_moveleft | in_moveright;
 	static int s_cmd    = -1;
 	static bool s_own   = false;
 	static bool s_fall  = false; /* the owned cmd flew a fall plan */
+	static float s_close0 = 0.f; /* your closing when air align took the approach */
 	static c_vector s_pick{ };
 	g_air_align_owns   = false;
 	g_air_align_aa_off = false;
@@ -238,7 +290,7 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		return release( "key" );
 	const std::string map = g_interfaces.m_engine_client->get_level_name_short( );
 	/* before every yield: edge surf's / tb's own latch must keep finding them armed ( a tb ride's pinned ticks release air align ). tb: hull within
-	   64u of the point's face ( tb's own reach picks the wall; armed early = its prediction sync is on before contact ), 64u along, 128u of its seam
+	   64u of the point's face ( tb's own reach picks the wall; armed early = its prediction sync is on before contact ), on its face run, 128u of its seam
 	   z = that wall's tb, not any wall in radius. never under another trick's plan ( eb / edge catch / edge skip / air stuck: tb never checks them ) */
 	{
 		const c_vector& o0  = g_prediction.backup_data.m_origin;
@@ -255,7 +307,7 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 			if ( !tb_ok || ( p.aa_kind != air_align_tb_head && p.aa_kind != air_align_tb_feet && p.aa_kind != air_align_tb_rise ) )
 				continue;
 			const float g = es_hull_gap( o0, p.aa_n, p.aa_d, mn, mx );
-			if ( g > -0.5f && g <= 64.f && std::fabsf( aal_along( p, p.aa_n, o0.m_x, o0.m_y ) ) <= 64.f && std::fabsf( o0.m_z - p.pos.m_z - p.aa_dz ) <= 128.f )
+			if ( g > -0.5f && g <= 64.f && std::fabsf( aal_along( p, p.aa_n, o0.m_x, o0.m_y ) ) <= 2.f * k_len_slack && std::fabsf( o0.m_z - p.pos.m_z - p.aa_dz ) <= 128.f )
 				g_air_align_tb = true;
 		}
 	}
@@ -327,8 +379,9 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		bool fall = false;
 		float lo = 0.f, at = -1.f, fm = 1.f;
 	} best;
-	const char* none = "radius";
+	const char* none = "radius", *none_own = "-";
 	float none_dist  = FLT_MAX;
+	int none_kind    = -1;
 	for ( int i = 0; i < static_cast< int >( m_bounce_points_check.size( ) ); ++i ) {
 		points_check_t& p = m_bounce_points_check[ i ];
 		if ( p.point_type != 3 || !p.active || p.map != map )
@@ -339,9 +392,12 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		if ( dist > p.radius || ( !mine && dist >= best.dist ) )
 			continue;
 		const auto miss = [ & ]( const char* why ) {
+			if ( mine )
+				none_own = why;
 			if ( dist < none_dist ) {
 				none_dist = dist;
 				none      = why;
+				none_kind = p.aa_kind;
 			}
 		};
 		if ( !aal_wall( p, local, debug ) ) {
@@ -351,9 +407,10 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		const float target = p.pos.m_z + p.aa_dz - ( p.aa_kind == air_align_tb_head ? tall : 0.f );
 		const bool rise    = p.aa_kind == air_align_tb_rise;
 		int kc             = aal_ticks_to( z0, vz0, pin, ipt, target, rise );
-		/* tb rise past its rising crossing: the tb on a tiny step is a BOUNCE, feet meet the seam falling ( user 11-28; log 21:37 x -1048
-		   vz -252 -> +249 ): this arc's falling crossing is the deadline. never coming back down through it = the next bhop's plan below */
-		if ( rise && kc < 0 )
+		/* tb rise past its rising crossing on a wall seam: feet meet the seam falling ( user 11-28 ), this arc's falling crossing is the deadline.
+		   a ledge top has no face over the seam to pin on falling ( lab 11 points: 0 pins at any gap, the pin is the rise off the floor beside it ):
+		   the next bhop's plan below ( twin chain: parked 2050 vs 1992, owned wall hits 72 vs 231 ) */
+		if ( rise && kc < 0 && !p.aa_ledge )
 			kc = aal_ticks_to( z0, vz0, pin, ipt, target, false );
 		const c_vector& n  = p.aa_n;
 		const float gap    = es_hull_gap( org, n, p.aa_d, mins, maxs );
@@ -392,16 +449,19 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		/* on a ps line: the arrival column must be on it ( the finder walked it at 8u + 3 bisections, its ends are columns that held ) */
 		const float along = aal_along( p, n, org.m_x + vel.m_x * t_arr, org.m_y + vel.m_y * t_arr );
 		/* an owned plan's straight line arrival ignores its own D turn ( <= 15 deg ): more slack, no mid approach release */
-		if ( std::fabsf( along ) > ( len ? ( mine ? 2.f * k_len_slack : k_len_slack ) : k_along ) ) {
+		if ( std::fabsf( along ) > ( mine ? 2.f * k_len_slack : k_len_slack ) ) {
 			miss( len ? "len" : "along" );
 			continue;
 		}
 		/* square face: 32 ulps of the wall axis coord ( edge surf's standoff ); pj: inside the lip, a lip is >= k_creep_gap ( 5e-4 ) past the
-		   face ( aa_pj_lip ), a hull further off falls past it. slanted face: outside DIST_EPSILON, a hull inside that shell wedges / flips the
-		   server's end-pos stuck box ( aa_slanted ) */
+		   face ( aa_pj_lip ), a hull further off falls past it. tb: 2 ulps, tb yields its park while we own the cmd and its ladder pins from
+		   there ( lab 11 points: rise pin dead past 4 - 8 ulps on 5 walls ). slanted face: outside DIST_EPSILON, a hull inside that shell
+		   wedges / flips the server's end-pos stuck box ( aa_slanted ) */
 		const bool axial  = !aa_slanted( n );
+		const bool tb_pt  = p.aa_kind == air_align_tb_head || p.aa_kind == air_align_tb_feet || p.aa_kind == air_align_tb_rise;
 		const float u     = es_ulp( std::fabsf( n.m_x ) > 0.5f ? org.m_x : org.m_y );
-		float h           = !axial ? 0.05f : p.aa_kind == air_align_pj ? std::max( 2.f * u, 0.5f * n_route::k_creep_gap ) : std::max( 32.f * u, 5e-4f );
+		float h           = !axial ? 0.05f : p.aa_kind == air_align_pj ? std::max( 2.f * u, 0.5f * n_route::k_creep_gap ) :
+		                    tb_pt ? std::max( 2.f * u, 4e-6f ) : std::max( 32.f * u, 5e-4f );
 		/* lips your last ticks fall past ( aal_stick ): a ps parks inside a lip narrower than the standoff ( log 11-20: 32 ulps fell past a
 		   3.7e-3 .. 3.9e-3 lip 5 / 5, air stuck caught it at 3.6e-3 ), a pj parks outside a lip over its own ( log 11-20: the -156 lip 4u over
 		   the -160 pj took 9 landings ). no lip at the target = the old standoff. ponytail: lips > 3 ticks over the crossing unchecked */
@@ -432,6 +492,12 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 				miss( "len" );
 				continue;
 			}
+			/* past the dot's old 64u the face run is a line walk only: the crossing column itself must show the lip ( pj ) / a face ( ps ) */
+			if ( !len && std::fabsf( s0 + ds * static_cast< float >( kc ) - ( -p.pos.m_x * n.m_y + p.pos.m_y * n.m_x ) ) > 64.f &&
+			     ( p.aa_kind == air_align_pj ? at <= 2.f * u : at < -0.5f ) ) {
+				miss( "along" );
+				continue;
+			}
 		}
 		/* inside the standoff = auto align / tb parked you flush: a K here pulls back out on every tick they leave the cmd alone. under an upper
 		   lip it must pull out */
@@ -456,6 +522,18 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 				v = cap - v_old;
 			else
 				act = edge_surf_guide( gap - h, gap, lo - h, v_old, vxy, kc, plan, 0.f, reach, mine, ipt, v );
+		}
+		/* far / late: no plan under the guide's own turn cap. the slowest closing that still parks 1/32 s before the crossing ( turn in d a tick,
+		   brake 0.9 plan a tick = the brake guard's ) = U to that, held ( v 0 ) once there; the guide / brake guard stop it. the undershoot U
+		   below only reaches the face at the crossing, never parked ( twin: single arc 1885 -> 1957 of 3200 aligned, bhop chain 1931 -> 2050 of
+		   2304 parked, mean speed lost 9.26 -> 9.31 ) */
+		if ( act == 'F' && turn > 0.f && vxy > 30.f ) {
+			const float d  = std::min( 30.f, authority ) * std::sqrt( std::max( vxy * vxy - v_old * v_old, 0.f ) ) / vxy;
+			const int lead = std::max( 1, static_cast< int >( 0.03125f / ipt + 0.5f ) );
+			if ( const float v_c = d >= 1.f ? aal_park_cruise( gap - h, v_old, kc - lead, d, 0.9f * plan, 0.5f * vxy, ipt ) : -1.f; v_c >= 0.f ) {
+				act = 'U';
+				v   = std::clamp( v_c - v_old, 0.f, d );
+			}
 		}
 		/* edge surf's let_go: an approach we own never goes back closing faster than reaches the face by the crossing, nor while your keys
 		   could reach the face from here ( one tick of full air accel + its brake ) */
@@ -486,10 +564,25 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		if ( const unsigned long long now = GetTickCount64( ); debug && none_dist < FLT_MAX && now >= s_none_next ) {
 			s_none_next = now + 1000ull;
 			/* hop bits: jump held raw / bunny hop / sv_autobunnyhopping / delay hop key / jb key ( log 11-28: every tb miss rise:hop ) */
-			botox_dbg_log( "AIRAL: no plan why=%s dist=%.1f xy=%.1f vz=%.1f hop=j%db%da%ddh%djb%d", none, none_dist, vxy, vel.m_z, hop_j ? 1 : 0, hop_b ? 1 : 0, hop_a ? 1 : 0,
-			               hop_dh ? 1 : 0, hop_jb ? 1 : 0 );
+			botox_dbg_log( "AIRAL: no plan why=%s kind=%d own=%s dist=%.1f xy=%.1f vz=%.1f hop=j%db%da%ddh%djb%d", none, none_kind, none_own, none_dist, vxy, vel.m_z,
+			               hop_j ? 1 : 0, hop_b ? 1 : 0, hop_a ? 1 : 0, hop_dh ? 1 : 0, hop_jb ? 1 : 0 );
 		}
-		return release( "none" );
+		/* let go: the owned plan is gone ( gate / arc / past ) but its own closing still runs at the face. log 13:21 mirage -456 ledge: S at gap 9.3
+		   closing 46, plan lost, feet 46u over the top = flew over it onto the ledge 5x. turn out only what air align added ( you keep your run-in ),
+		   one tick of delta strafe a tick, speed kept ( twin chain: owned hits 72 -> 24, plan hits 12 -> 0, mean speed +0.3 ) */
+		if ( s_own && turn > 0.f && vxy > 30.f )
+			for ( int i = 0; i < static_cast< int >( m_bounce_points_check.size( ) ) && best.i < 0; ++i ) {
+				const points_check_t& p = m_bounce_points_check[ i ];
+				if ( p.point_type != 3 || p.pos != s_pick || p.aa_state != 1 )
+					continue;
+				const float gap = es_hull_gap( org, p.aa_n, p.aa_d, mins, maxs ), v_old = -( vel.m_x * p.aa_n.m_x + vel.m_y * p.aa_n.m_y );
+				const float into = std::sqrt( std::max( vxy * vxy - v_old * v_old, 0.f ) ) / vxy;
+				const float dv   = std::min( v_old - std::max( s_close0, 0.f ), std::min( 30.f, authority ) * into );
+				if ( gap > 0.f && gap < 0.5f * v_old && dv >= 1.f )
+					best = { i, -1, 'G', p.aa_n, p.aa_d, gap, 0.f, v_old, -dv, 0.f, -1.f, false, 0.f, -1.f, 1.f };
+			}
+		if ( best.i < 0 )
+			return release( s_own && none_own[ 0 ] != '-' ? none_own : "none" );
 	}
 
 	const c_vector n    = best.n;
@@ -534,10 +627,10 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		}
 		return press( v_t );
 	};
-	c_user_cmd out = best.act == 'D' || best.act == 'U' ? turn_cmd( best.v ) : steer( best.v );
+	c_user_cmd out = best.act == 'D' || best.act == 'U' || best.act == 'G' ? turn_cmd( best.v ) : steer( best.v );
 	/* brake guard: the closing this tick leaves must still stop by the standoff under a full straight brake ( 0.9 authority a tick ), else brake
-	   now ( log 22:09: D / S ran closing to 60..88 u/s at 2..14u, the turn brake it banked on came late, past the face 26x ) */
-	{
+	   now ( log 22:09: D / S ran closing to 60..88 u/s at 2..14u, the turn brake it banked on came late, past the face 26x ). G: turn only */
+	if ( best.act != 'G' ) {
 		const float c1 = best.act == 'D' || best.act == 'U' ? best.v_old + best.v : best.v;
 		const float r = std::max( best.gap - best.h, 0.f ), a = 0.9f * authority;
 		const float kk = std::floor( ( std::sqrt( 1.f + 8.f * r / ( a * ipt ) ) - 1.f ) * 0.5f );
@@ -581,6 +674,8 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 	g_air_align_owns    = true;
 	/* a fall plan's park holds ~40 ticks to the takeoff, tb takes the last ulps there: auto align's contact seek would only shove it in */
 	g_air_align_aa_off  = pt.aa_kind == air_align_pj || best.fall || best.gap > 2.f * best.h || std::fabsf( best.v_old ) > 1.f;
+	if ( !s_own )
+		s_close0 = best.v_old;
 	s_own               = true;
 	s_fall              = best.fall;
 	s_pick              = pt.pos;

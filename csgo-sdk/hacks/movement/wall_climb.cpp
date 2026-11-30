@@ -86,6 +86,16 @@ namespace
 	constexpr float k_steer_pre_org  = 0.01f; /* jump tick job: air tick 1 START off its prediction by more = fresh job ( online drift ~6e-4u ) */
 	constexpr float k_steer_pre_vel  = 0.1f;
 	constexpr int k_follow_rungs     = 4;   /* follow ladder 0, 5e-4, 4e-3, 0.032 F ( the replay's, k_steer_ratio 8 ) */
+	/* flush rung ( lab P96 / P97, 11-29 13:21 log mirage brush wall n ( 0.028, -1 ) = 3 stacked brushes on ONE plane ): the seam top grounds
+	   only from the last float before the face ( 12 / 12 lands exact gap < 6e-5, 0 / 13 misses at 9e-5+ ). the x1.3 ladder got there in ~9
+	   ticks from the 1/32 rest ( a press, then a tick the face clips its speed, 23% of the gap left a round ) and a margin park never did.
+	   one away sim reads the speed a wish unit adds ( duck crop, friction ), then one press ends on that float, sent only when it lands.
+	   ends = half floats off the face ( the float grid's phase moves with x ). lab brushY sub grid first catch: margin 0.002 0 -> 54
+	   ( steer on 7 -> 53 ), margin 0 65 -> 67 ( 57 -> 62; online 62 -> 65, face drift 27 -> 38 ), pins same. brush walls only ( disp
+	   walls 232 -> 234 first, 323 -> 318 rows ) */
+	constexpr float k_flush_ends[ ]  = { 1.f, 2.f, 0.f };
+	constexpr float k_flush_calib    = 1.f;  /* away wish of the read sim, 4x your speed off the face when that is more */
+	constexpr float k_flush_wish     = 30.f; /* sv_air_max_wishspeed: past it the accel is not one line */
 	/* unfreeze ( lab P88 ): the end must clear the face by DIST_EPSILON 1/32 ( wish 5 = 0.015u stays allsolid ), 30 = 0.088u, full = 0.47u */
 	constexpr float k_free_wish[ ]   = { 30.f, 450.f };
 	constexpr float k_free_off[ ]    = { 0.f, 45.f, -45.f, 90.f, -90.f, 135.f, -135.f, 180.f };
@@ -94,7 +104,7 @@ namespace
 		wc_land, wc_flip, wc_pin_catch, wc_hold, wc_park, wc_keys, wc_along, wc_own, wc_leave, wc_aa_leave, wc_exit, wc_exit_none, wc_far, wc_rise,
 		wc_scan_cut, wc_cut, wc_div, wc_div_stomp, wc_stomp, wc_yield, wc_ramp, wc_skip, wc_jump_back, wc_jump_strip, wc_as_take, wc_pin_miss,
 		wc_park_keep, wc_away, wc_robust, wc_spot, wc_spot_sims, wc_hold_land, wc_low, wc_leave_hang, wc_seam, wc_seam_park, wc_pin_flip, wc_st_job, wc_st_pick,
-		wc_st_tick, wc_st_sims, wc_st_pre, wc_st_pre_drop, wc_wig, wc_hold_along, wc_frozen, wc_free, wc_exit_mem, wc_unglue, wc_cmiss_land, wc_cmiss_flip, wc_cmiss_pinc, wc_commit, wc_follow, wc_follow_land, wc_follow_off, wc_margin, wc_ticks, wc_sims, wc_max
+		wc_st_tick, wc_st_sims, wc_st_pre, wc_st_pre_drop, wc_wig, wc_hold_along, wc_frozen, wc_free, wc_exit_mem, wc_unglue, wc_cmiss_land, wc_cmiss_flip, wc_cmiss_pinc, wc_commit, wc_follow, wc_follow_land, wc_follow_off, wc_margin, wc_flush, wc_ticks, wc_sims, wc_max
 	};
 	int s_count[ wc_max ]{ };
 	long long s_us = 0ll, s_us_worst = 0ll;
@@ -140,6 +150,13 @@ namespace
 	float face_gap( const c_vector& o, const c_vector& n, const float dist, const bool duck )
 	{
 		return face_d( o, n ) - dist - 16.f * ( std::fabsf( n.m_x ) + std::fabsf( n.m_y ) ) + ( n.m_z < 0.f ? n.m_z * ( duck ? 54.f : 72.f ) : 0.f );
+	}
+
+	// face_gap in double: the last float before the face is 6e-5 wide at 540u, float math rounds it away
+	double face_gap_d( const c_vector& o, const c_vector& n, const float dist, const bool duck )
+	{
+		return static_cast< double >( o.m_x ) * n.m_x + static_cast< double >( o.m_y ) * n.m_y + static_cast< double >( o.m_z ) * n.m_z - dist -
+		       16.0 * ( std::fabs( static_cast< double >( n.m_x ) ) + std::fabs( static_cast< double >( n.m_y ) ) ) + ( n.m_z < 0.f ? n.m_z * ( duck ? 54.0 : 72.0 ) : 0.0 );
 	}
 
 	void world_wish( const float yaw, const float f, const float s, float& x, float& y )
@@ -233,11 +250,11 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 	if ( const unsigned long long now = GetTickCount64( ); now >= s_log_next ) {
 		s_log_next = now + 1000ull;
 		if ( s_count[ wc_ticks ] || s_count[ wc_yield ] || s_count[ wc_ramp ] || s_count[ wc_skip ] )
-			botox_dbg_log( "WC: land=%d flip=%d pinc=%d hold=%d park=%d keys=%d along=%d own=%d leave=%d aa=%d exit=%d/%d far=%d rise=%d scut=%d cut=%d div=%d/%d stomp=%d yield=%d ramp=%d skip=%d jump back=%d strip=%d as=%d miss=%d pk=%d away=%d robust=%d spot=%d/%d hland=%d low=%d lhang=%d seam=%d/%d pflip=%d steer=%d/%d/%d ssims=%d pre=%d/%d wig=%d holda=%d free=%d/%d xmem=%d glue=%d cmiss=%d/%d/%d fol=%d/%d/%d/%d mgn=%d ticks=%d sims=%d us=%lld worst=%lld",
+			botox_dbg_log( "WC: land=%d flip=%d pinc=%d hold=%d park=%d keys=%d along=%d own=%d leave=%d aa=%d exit=%d/%d far=%d rise=%d scut=%d cut=%d div=%d/%d stomp=%d yield=%d ramp=%d skip=%d jump back=%d strip=%d as=%d miss=%d pk=%d away=%d robust=%d spot=%d/%d hland=%d low=%d lhang=%d seam=%d/%d pflip=%d steer=%d/%d/%d ssims=%d pre=%d/%d wig=%d holda=%d free=%d/%d xmem=%d glue=%d cmiss=%d/%d/%d fol=%d/%d/%d/%d mgn=%d flush=%d ticks=%d sims=%d us=%lld worst=%lld",
 			               s_count[ wc_land ], s_count[ wc_flip ], s_count[ wc_pin_catch ], s_count[ wc_hold ], s_count[ wc_park ], s_count[ wc_keys ],
 			               s_count[ wc_along ], s_count[ wc_own ], s_count[ wc_leave ], s_count[ wc_aa_leave ], s_count[ wc_exit ], s_count[ wc_exit_none ], s_count[ wc_far ],
 			               s_count[ wc_rise ], s_count[ wc_scan_cut ], s_count[ wc_cut ], s_count[ wc_div ], s_count[ wc_div_stomp ], s_count[ wc_stomp ], s_count[ wc_yield ], s_count[ wc_ramp ], s_count[ wc_skip ],
-			               s_count[ wc_jump_back ], s_count[ wc_jump_strip ], s_count[ wc_as_take ], s_count[ wc_pin_miss ], s_count[ wc_park_keep ], s_count[ wc_away ], s_count[ wc_robust ], s_count[ wc_spot ], s_count[ wc_spot_sims ], s_count[ wc_hold_land ], s_count[ wc_low ], s_count[ wc_leave_hang ], s_count[ wc_seam ], s_count[ wc_seam_park ], s_count[ wc_pin_flip ], s_count[ wc_st_job ], s_count[ wc_st_pick ], s_count[ wc_st_tick ], s_count[ wc_st_sims ], s_count[ wc_st_pre ], s_count[ wc_st_pre_drop ], s_count[ wc_wig ], s_count[ wc_hold_along ], s_count[ wc_free ], s_count[ wc_frozen ], s_count[ wc_exit_mem ], s_count[ wc_unglue ], s_count[ wc_cmiss_land ], s_count[ wc_cmiss_flip ], s_count[ wc_cmiss_pinc ], s_count[ wc_commit ], s_count[ wc_follow ], s_count[ wc_follow_land ], s_count[ wc_follow_off ], s_count[ wc_margin ], s_count[ wc_ticks ], s_count[ wc_sims ], s_us,
+			               s_count[ wc_jump_back ], s_count[ wc_jump_strip ], s_count[ wc_as_take ], s_count[ wc_pin_miss ], s_count[ wc_park_keep ], s_count[ wc_away ], s_count[ wc_robust ], s_count[ wc_spot ], s_count[ wc_spot_sims ], s_count[ wc_hold_land ], s_count[ wc_low ], s_count[ wc_leave_hang ], s_count[ wc_seam ], s_count[ wc_seam_park ], s_count[ wc_pin_flip ], s_count[ wc_st_job ], s_count[ wc_st_pick ], s_count[ wc_st_tick ], s_count[ wc_st_sims ], s_count[ wc_st_pre ], s_count[ wc_st_pre_drop ], s_count[ wc_wig ], s_count[ wc_hold_along ], s_count[ wc_free ], s_count[ wc_frozen ], s_count[ wc_exit_mem ], s_count[ wc_unglue ], s_count[ wc_cmiss_land ], s_count[ wc_cmiss_flip ], s_count[ wc_cmiss_pinc ], s_count[ wc_commit ], s_count[ wc_follow ], s_count[ wc_follow_land ], s_count[ wc_follow_off ], s_count[ wc_margin ], s_count[ wc_flush ], s_count[ wc_ticks ], s_count[ wc_sims ], s_us,
 			               s_us_worst );
 		for ( int& c : s_count )
 			c = 0;
@@ -392,9 +409,35 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 	// eats the fall ( 10-07 21:07 log: every [fr] alien + 3 misses sat on WC park / PIN CATCH at nuke #3 ).
 	// or this wall IS a ladder face: fireman bails on active( ), so touching one = fireman never got state to yield to ( 11-22 log: 200
 	// WC T ticks on the face, 0 [fr] lines )
+	// 11-30 log ( mirage ladder #0, corner ): wall_tr = first axis hit = the side wall, ladder face 30u ahead at 284 u/s, 0 [fr] lines,
+	// 480 u/s landing. ladder ahead along xy vel ( 0.25 s, min 32u ) or within 32u on an axis = fireman's catch
+	const auto ladder_near = [ & ]( float& dist ) {
+		const float h = start_vel.length_2d( );
+		c_vector dirs[ 5 ] = { { 1.f, 0.f, 0.f }, { 0.f, 1.f, 0.f }, { -1.f, 0.f, 0.f }, { 0.f, -1.f, 0.f }, { 0.f, 0.f, 0.f } };
+		float reach[ 5 ] = { 32.f, 32.f, 32.f, 32.f, std::max( h * 0.25f, 32.f ) };
+		const int n = h > 1.f ? 5 : 4;
+		if ( h > 1.f )
+			dirs[ 4 ] = c_vector( start_vel.m_x / h, start_vel.m_y / h, 0.f );
+		for ( int i = 0; i < n; ++i ) {
+			trace_t tr{ };
+			ray_t ray( origin, origin + dirs[ i ] * reach[ i ], mins, maxs );
+			g_interfaces.m_engine_trace->trace_ray( ray, mask_playersolid & ~e_contents::contents_playerclip, &filter, &tr );
+			if ( tr.did_hit( ) && !tr.m_start_solid && tr.m_plane.m_normal.m_z < 0.7f && botox_is_ladder_trace( tr ) ) {
+				dist = tr.m_fraction * reach[ i ];
+				return true;
+			}
+		}
+		return false;
+	};
 	const auto& fr = g_movement.m_fireman_data;
+	float ladder_dist = -1.f;
+	static int s_ladder_log_cmd = -1;
 	if ( GET_VARIABLE( g_variables.m_fire_man, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_fire_man_key, key_bind_t ) ) &&
-	     ( fr.is_ladder || fr.owns_cmd || fr.yaw_valid || fr.ladder_lock || fr.drop_in_lock || fr.launch_ticks > 0 || botox_is_ladder_trace( wall_tr ) ) ) {
+	     ( fr.is_ladder || fr.owns_cmd || fr.yaw_valid || fr.ladder_lock || fr.drop_in_lock || fr.launch_ticks > 0 || botox_is_ladder_trace( wall_tr ) ||
+	       ( !on_ground && ladder_near( ladder_dist ) ) ) ) {
+		if ( ladder_dist >= 0.f && s_ladder_log_cmd != cmd->m_command_number - 1 )
+			botox_dbg_log( "[fr] wc yield ladder near d=%.0f h=%.0f vz=%.0f", ladder_dist, start_vel.length_2d( ), start_vel.m_z );
+		s_ladder_log_cmd = ladder_dist >= 0.f ? cmd->m_command_number : -1;
 		m_holding = false;
 		++s_count[ wc_yield ];
 		return;
@@ -493,6 +536,23 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 		cmd->m_forward_move = c.m_forward_move;
 		cmd->m_side_move    = c.m_side_move;
 		cmd->m_buttons      = c.m_buttons;
+	};
+	// flush rung ( k_flush_ends ). + = into the face; k = u/s one wish unit adds in a stance, read off an away sim ( the face never clips it )
+	const float fr_vn  = -( start_vel.m_x * wall_n.m_x + start_vel.m_y * wall_n.m_y );
+	const float fr_cal = std::max( k_flush_calib, -4.f * fr_vn );
+	const float fr_acc = airaccel * ipt * friction;
+	const bool fr_on   = !disp_wall && fr_cal <= k_flush_wish;
+	const bool fr_y    = std::fabsf( wall_n.m_y ) >= std::fabsf( wall_n.m_x );
+	const float fr_at  = std::fabsf( fr_y ? origin.m_y : origin.m_x );
+	const float fr_u   = ( std::nextafterf( fr_at, FLT_MAX ) - fr_at ) * std::fabsf( fr_y ? wall_n.m_y : wall_n.m_x );
+	const auto flush_k = [ & ]( const sim_out_t& away ) { return ( fr_vn + away.m_vel.m_x * wall_n.m_x + away.m_vel.m_y * wall_n.m_y ) / fr_cal; };
+	// wish along wall_yaw that ends the hull end_gap off the face this tick, FLT_MAX = out of reach. addspeed caps a press with / against
+	// the speed you already have on that axis
+	const auto flush_wish = [ & ]( const bool duck, const float k, const double end_gap ) {
+		const float dv = static_cast< float >( ( face_gap_d( origin, wall_n, wall_tr.m_plane.m_distance, duck ) - end_gap ) / ipt ) - fr_vn;
+		const float w  = dv >= 0.f ? std::max( dv / k, fr_vn > 0.f ? ( fr_vn + dv ) * fr_acc / k : 0.f )
+		                           : -std::max( -dv / k, fr_vn < 0.f ? ( -fr_vn - dv ) * fr_acc / k : 0.f );
+		return std::fabsf( w ) * k > k_flush_wish * fr_acc ? FLT_MAX : w;
 	};
 	// entity sits on the state to hold from
 	const auto hold_lands = [ & ]( const c_user_cmd& hold ) {
@@ -950,7 +1010,28 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 		}
 		const float F = k_hull_step / ( ipt * airaccel * ipt * friction );
 		cut           = false;
-		commit_end    = sims + k_follow_rungs;
+		commit_end    = sims + k_follow_rungs + 1 + static_cast< int >( std::size( k_flush_ends ) );
+		// flush rung as a land probe: the replay's 4 rungs rarely end on the last float ( 13:21 log: 3 follow ticks passed a lip 1e-4+ off )
+		if ( sim_out_t a{ }; fr_on && sim( with( wall_yaw, -fr_cal, jd ), a ) && !( a.m_flags & fl_onground ) && !pinned( a.m_vel ) )
+			if ( const float k = flush_k( a ); k > 1e-3f )
+				for ( const float e : k_flush_ends ) {
+					const float w = flush_wish( jd, k, 0.5 * fr_u * e );
+					sim_out_t o{ };
+					if ( w == FLT_MAX )
+						continue;
+					const c_user_cmd c = with( wall_yaw, w, jd );
+					if ( !sim( c, o ) )
+						break;
+					if ( o.m_origin.m_z > m_ground_z + k_land_above && ( o.m_flags & fl_onground ) ) {
+						send( c );
+						landed     = true;
+						catch_kind = 1;
+						++s_count[ wc_follow_land ];
+						++s_count[ wc_flush ];
+						branch = "follow_land";
+						return true;
+					}
+				}
 		float best_d  = FLT_MAX;
 		c_user_cmd best{ };
 		for ( float m = 0.f; m <= 0.032f; m = m > 0.f ? m * k_steer_ratio : 5e-4f ) {
@@ -1166,6 +1247,35 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 			};
 			const auto& fine = fine_rungs( );
 			int r = 0;
+			// flush rungs first ( brush walls ): the away read sim, the presses that end on the last floats before the face ( land probe,
+			// never a park: parked there the server's face drift pins more, lab brushY 257 -> 283 ticks ), then the margin park in one press
+			for ( int pass = 0; pass < 2 && fr_on && !r; ++pass ) {
+				if ( !live[ pass ] )
+					continue;
+				if ( scan_cut( ) ) {
+					r = -1;
+					break;
+				}
+				const bool duck = pass ? !user_duck : user_duck;
+				r               = test( with( wall_yaw, -fr_cal, duck ), pass != 0, false );
+				const float k   = flush_k( last );
+				if ( r || pinned( last.m_vel ) || !( k > 1e-3f ) )
+					continue;
+				const bool rising = k_rise_vz < last.m_vel.m_z;
+				if ( pass && rising ) {
+					live[ 1 ] = false; // no ground this tick, the ladder's own rise skip
+					++s_count[ wc_rise ];
+					continue;
+				}
+				for ( size_t j = 0; j < std::size( k_flush_ends ) && !rising && !r; ++j )
+					if ( const float w = flush_wish( duck, k, 0.5 * fr_u * k_flush_ends[ j ] ); w != FLT_MAX ) {
+						r = test( with( wall_yaw, w, duck ), pass != 0, false );
+						s_count[ wc_flush ] += r > 0 && landed;
+					}
+				if ( !r && margin_on && !pass )
+					if ( const float w = flush_wish( duck, k, static_cast< double >( park_margin ) + fr_u ); w != FLT_MAX )
+						r = test( with( wall_yaw, w, duck ), false, true );
+			}
 			for ( size_t i = 0; i < fine.size( ) && !r; ++i )
 				for ( int pass = 0; pass < 2 && !r; ++pass ) {
 					if ( !live[ pass ] )

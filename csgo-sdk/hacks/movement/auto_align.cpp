@@ -6,7 +6,7 @@
 
 float difference( float a, float b )
 {
-	return std::max( abs( a ), abs( b ) ) - std::min( abs( a ), abs( b ) );
+	return std::fabsf( std::fabsf( a ) - std::fabsf( b ) );
 }
 
 /* flush moves = tb's ( texturebug.cpp texture_bug ), your stance, never a flip. every push past the gap is a hard hit: the hull parks
@@ -542,6 +542,20 @@ void n_movement::impl_t::auto_align_sent( const c_user_cmd* cmd )
 	}
 }
 
+/* ps miss witness ( debug log only, botox style ): a falling START touching an axial or slanted face ( gap 0 .. 1.3 eps ) whose sent cmd
+   did not pin = one `AA: miss` line, START exact like `TB:` ( tools/tb_starts.py -> <map>_aamiss.txt -> tb2_lab TB_STARTS probe ).
+   verdict = the NEXT call's predicted START ( surf pin = vz on target, xy >= 1 ): warm cache / key branch / key_wins / guard all count */
+namespace
+{
+	trace_t s_aa_wall{ };
+	bool s_aa_wall_ok = false;
+	int s_aa_miss_lines = 0, s_aa_miss_tick = -100;
+	char s_aa_miss_line[ 384 ]{ };
+	constexpr const char* k_aa_out_names[ ] = { "near", "face", "away", "angle", "pin", "touch", "miss", "fine", "park", "unstick", "keep",
+	                                            "tb", "stomp", "poff", "slant", "lip", "pj", "prop", "guard" };
+	static_assert( sizeof( k_aa_out_names ) / sizeof( k_aa_out_names[ 0 ] ) == aa_out_count, "e_aa_out names" );
+}
+
 bool aa_wedge_risk = false;
 int aa_sent_cmd     = -1;
 float aa_sent_fwd = 0.f, aa_sent_side = 0.f;
@@ -571,6 +585,29 @@ void n_movement::impl_t::auto_align( c_user_cmd* cmd )
 		aa_flush_drop( );
 		return;
 	}
+	const bool witness = GET_VARIABLE( g_variables.m_debug_log, bool ) && g_ctx.m_local && g_ctx.m_local->get_collideable( );
+	int outs0[ aa_out_count ];
+	c_vector o0{ }, v0{ };
+	int duck0 = 0;
+	if ( witness ) {
+		std::copy( aa_outs, aa_outs + aa_out_count, outs0 );
+		o0    = g_ctx.m_local->get_abs_origin( );
+		v0    = g_ctx.m_local->get_velocity( );
+		duck0 = ( g_ctx.m_local->get_flags( ) & e_flags::fl_ducking ) ? 1 : 0;
+		/* last call's pending line: this START rides = it pinned, else it missed. a skipped tick ( ground: the caller never calls us
+		   there ) = it missed + a new airtime */
+		const int tick   = g_interfaces.m_global_vars_base->m_tick_count;
+		const bool fresh = tick - s_aa_miss_tick == 1 || tick == s_aa_miss_tick;
+		if ( s_aa_miss_line[ 0 ] && !( fresh && g_prediction.is_target_predict_z_velocity( v0.m_z ) && v0.length_2d( ) >= 1.f ) ) {
+			++s_aa_miss_lines;
+			botox_dbg_log( "%s", s_aa_miss_line );
+		}
+		s_aa_miss_line[ 0 ] = 0;
+		if ( !fresh )
+			s_aa_miss_lines = 0;
+		s_aa_miss_tick = tick;
+	}
+	s_aa_wall_ok = false;
 	if ( GET_VARIABLE( g_variables.m_auto_align_type, int ) == 1 ) {
 		wall_detected = false;
 		auto_align_lumia( cmd );
@@ -593,6 +630,26 @@ void n_movement::impl_t::auto_align( c_user_cmd* cmd )
 	/* pj creep can be 0 / 0 ( parked under k_creep_gap ): marked by what ran, not by a changed cmd */
 	if ( kept && ( s_pj_tick || aa_seek_tick ) )
 		aa_sent_cmd = cmd->m_command_number, aa_sent_fwd = cmd->m_forward_move, aa_sent_side = cmd->m_side_move;
+	if ( witness && s_aa_wall_ok && s_aa_miss_lines < 32 && v0.m_z + g_prediction.get_engine_target_predict_z_velocity( ) < 0.f ) {
+		const auto col    = g_ctx.m_local->get_collideable( );
+		const c_vector& n = s_aa_wall.m_plane.m_normal;
+		const c_vector mx = col->get_obb_maxs( );
+		const float gap   = o0.m_x * n.m_x + o0.m_y * n.m_y - n_tb::hull_plane_dist( s_aa_wall, col->get_obb_mins( ), mx ) -
+		                  ( std::fabsf( n.m_x ) * mx.m_x + std::fabsf( n.m_y ) * mx.m_y );
+		if ( gap >= 0.f && gap <= k_aa_touch && aa_outs[ aa_out_tb ] == outs0[ aa_out_tb ] ) {
+			/* why = the path auto align took ( first counter that rose, prop / slant are tags ) */
+			const char* why = "none";
+			for ( int i = 0; i < aa_out_count; ++i )
+				if ( aa_outs[ i ] > outs0[ i ] && i != aa_out_prop && i != aa_out_slant ) {
+					why = k_aa_out_names[ i ];
+					break;
+				}
+			std::snprintf( s_aa_miss_line, sizeof( s_aa_miss_line ),
+			               "AA: miss why=%s kept=%d gap=%.6f n=%.4f %.4f slant=%d prop=%d duck=%d ud=%d keys=%d org=%.7f,%.7f,%.7f vel=%.6f,%.6f vz=%.4f", why,
+			               kept ? 1 : 0, gap, n.m_x, n.m_y, aa_slanted( n ) ? 1 : 0, aa_outs[ aa_out_prop ] > outs0[ aa_out_prop ] ? 1 : 0, duck0,
+			               ( got.m_buttons & in_duck ) ? 1 : 0, got.m_buttons & k_aa_keys, o0.m_x, o0.m_y, o0.m_z, v0.m_x, v0.m_y, v0.m_z );
+		}
+	}
 }
 
 void n_movement::impl_t::auto_align_botox( c_user_cmd* cmd )
@@ -690,6 +747,8 @@ void n_movement::impl_t::auto_align_botox( c_user_cmd* cmd )
 
 	if ( prop_near )
 		aa_outs[ aa_out_prop ]++;
+	s_aa_wall_ok = wall_detected;
+	s_aa_wall    = trace;
 
 	if ( !wall_detected ) {
 		start_circle = 0.f;
@@ -1032,187 +1091,154 @@ void n_movement::impl_t::auto_align_botox( c_user_cmd* cmd )
 		fail_normal = trace.m_plane.m_normal;
 	}
 
-	if ( g_prediction.is_target_predict_z_velocity( g_prediction.backup_data.m_velocity.m_z ) || ( cmd->m_buttons & in_forward ) || ( cmd->m_buttons & in_back ) ||
-	     ( cmd->m_buttons & in_moveleft ) || ( cmd->m_buttons & in_moveright ) ) {
-		c_vector wishdir;
-		bool done = false;
+	/* one move key held alone: a wall that key runs along = speed pin search, a key that points off the wall gets its full move back */
+	float key_yaw = FLT_MAX;
+	switch ( cmd->m_buttons & k_aa_keys ) {
+	case in_forward: key_yaw = 0.f; break;
+	case in_back: key_yaw = 180.f; break;
+	case in_moveleft: key_yaw = 90.f; break;
+	case in_moveright: key_yaw = -90.f; break;
+	default: break;
+	}
 
-		if ( ( cmd->m_buttons & in_forward ) && !( cmd->m_buttons & in_back ) && !( cmd->m_buttons & in_moveleft ) &&
-		     !( cmd->m_buttons & in_moveright ) ) {
-			wishdir = { std::cos( deg2rad( cmd->m_view_point.m_y ) ) * 128.f, std::sin( deg2rad( cmd->m_view_point.m_y ) ) * 128.f, 0.f };
-			done    = true;
-		}
-		if ( ( cmd->m_buttons & in_back ) && !( cmd->m_buttons & in_forward ) && !( cmd->m_buttons & in_moveleft ) &&
-		     !( cmd->m_buttons & in_moveright ) ) {
-			wishdir = { std::cos( deg2rad( cmd->m_view_point.m_y + 180.f ) ) * 128.f, std::sin( deg2rad( cmd->m_view_point.m_y + 180.f ) ) * 128.f,
-				        0.f };
-			done    = true;
-		}
-		if ( ( cmd->m_buttons & in_moveleft ) && !( cmd->m_buttons & in_back ) && !( cmd->m_buttons & in_forward ) &&
-		     !( cmd->m_buttons & in_moveright ) ) {
-			wishdir = { std::cos( deg2rad( cmd->m_view_point.m_y + 90.f ) ) * 128.f, std::sin( deg2rad( cmd->m_view_point.m_y + 90.f ) ) * 128.f,
-				        0.f };
-			done    = true;
-		}
-		if ( ( cmd->m_buttons & in_moveright ) && !( cmd->m_buttons & in_back ) && !( cmd->m_buttons & in_moveleft ) &&
-		     !( cmd->m_buttons & in_forward ) ) {
-			wishdir = { std::cos( deg2rad( cmd->m_view_point.m_y - 90.f ) ) * 128.f, std::sin( deg2rad( cmd->m_view_point.m_y - 90.f ) ) * 128.f,
-				        0.f };
-			done    = true;
-		}
+	if ( key_yaw != FLT_MAX ) {
+		const int buttons_2 = cmd->m_buttons;
+		/* speed s along your key ( back / left = minus axis ) */
+		const auto key_move = [ & ]( const float s ) {
+			if ( buttons_2 & in_forward )
+				cmd->m_forward_move = s;
+			if ( buttons_2 & in_back )
+				cmd->m_forward_move = -s;
+			if ( buttons_2 & in_moveleft )
+				cmd->m_side_move = -s;
+			if ( buttons_2 & in_moveright )
+				cmd->m_side_move = s;
+		};
+		/* align left your key's axis backwards: your key wins at full speed */
+		const auto key_wins = [ & ]( ) {
+			if ( cmd->m_forward_move < 0.f && cmd->m_buttons & in_forward )
+				cmd->m_forward_move = 450.f;
+			if ( cmd->m_forward_move > 0.f && cmd->m_buttons & in_back )
+				cmd->m_forward_move = -450.f;
+			if ( cmd->m_side_move < 0.f && cmd->m_buttons & in_moveright )
+				cmd->m_side_move = 450.f;
+			if ( cmd->m_side_move > 0.f && cmd->m_buttons & in_moveleft )
+				cmd->m_side_move = -450.f;
+		};
 
-		if ( done ) {
-			trace_t trace_4;
-			const c_vector st( save_start_pos.m_x, save_start_pos.m_y, trace.m_end.m_z );
-			ray_t ray_4( st, st + wishdir );
-			g_interfaces.m_engine_trace->trace_ray( ray_4, mask_playersolid, &fil, &trace_4 );
+		const float key_rad = deg2rad( cmd->m_view_point.m_y + key_yaw );
+		const c_vector wishdir( std::cos( key_rad ) * 128.f, std::sin( key_rad ) * 128.f, 0.f );
+		trace_t trace_4;
+		const c_vector st( save_start_pos.m_x, save_start_pos.m_y, trace.m_end.m_z );
+		ray_t ray_4( st, st + wishdir );
+		g_interfaces.m_engine_trace->trace_ray( ray_4, mask_playersolid, &fil, &trace_4 );
 
-			if ( trace_4.m_fraction < 1.f ) {
-				const int buttons_2 = cmd->m_buttons;
-				float forwardmove_2 = cmd->m_forward_move;
-				float sidemove_2    = cmd->m_side_move;
-				const int i_backup_velo = static_cast< int >( g_ctx.m_local->get_velocity( ).length_2d( ) );
+		if ( trace_4.m_fraction < 1.f ) {
+			float forwardmove_2     = cmd->m_forward_move;
+			float sidemove_2        = cmd->m_side_move;
+			const int i_backup_velo = static_cast< int >( g_ctx.m_local->get_velocity( ).length_2d( ) );
 
-				if ( g_prediction.is_target_predict_z_velocity( g_prediction.backup_data.m_velocity.m_z ) ||
-				     g_prediction.is_target_predict_z_velocity( g_ctx.m_local->get_velocity( ).m_z ) ) {
-					if ( g_prediction.backup_data.m_velocity.length_2d( ) != 0.f && g_ctx.m_local->get_velocity( ).length_2d( ) != 0.f ) {
-						static float warm_speed = 0.f;
-						static int warm_speed_tick = -1;
-						bool speed_warm = false;
-						if ( warm_speed != 0.f && g_interfaces.m_global_vars_base->m_tick_count - warm_speed_tick <= 2 ) {
-							g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
-							if ( buttons_2 & in_forward )
-								cmd->m_forward_move = warm_speed;
-							if ( buttons_2 & in_back )
-								cmd->m_forward_move = -warm_speed;
-							if ( buttons_2 & in_moveleft )
-								cmd->m_side_move = -warm_speed;
-							if ( buttons_2 & in_moveright )
-								cmd->m_side_move = warm_speed;
-							g_prediction.begin( g_ctx.m_local, cmd );
-							g_prediction.end( g_ctx.m_local );
-							aa_sims++;
-							if ( g_prediction.is_target_predict_z_velocity( g_ctx.m_local->get_velocity( ).m_z ) ) {
-								forwardmove_2   = cmd->m_forward_move;
-								sidemove_2      = cmd->m_side_move;
-								warm_speed_tick = g_interfaces.m_global_vars_base->m_tick_count;
-								speed_warm      = true;
-							}
-						}
-						for ( int i = speed_warm ? 0 : 450; i > 0 && !aa_spent( ); i -= 45 ) {
-							g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
-							if ( buttons_2 & in_forward )
-								cmd->m_forward_move = static_cast< float >( i );
-							if ( buttons_2 & in_back )
-								cmd->m_forward_move = static_cast< float >( -i );
-							if ( buttons_2 & in_moveleft )
-								cmd->m_side_move = static_cast< float >( -i );
-							if ( buttons_2 & in_moveright )
-								cmd->m_side_move = static_cast< float >( i );
-
-							g_prediction.begin( g_ctx.m_local, cmd );
-							g_prediction.end( g_ctx.m_local );
-							aa_sims++;
-
-							if ( g_prediction.is_target_predict_z_velocity( g_ctx.m_local->get_velocity( ).m_z ) ) {
-								forwardmove_2   = cmd->m_forward_move;
-								sidemove_2      = cmd->m_side_move;
-								warm_speed      = static_cast< float >( i );
-								warm_speed_tick = g_interfaces.m_global_vars_base->m_tick_count;
-								break;
-							}
-						}
-
-						const int i_preed_velo = static_cast< int >( g_ctx.m_local->get_velocity( ).length_2d( ) );
-
-						cmd->m_forward_move = forwardmove_2;
-						cmd->m_side_move    = sidemove_2;
-
-						float dir_fwd[ 3 ]{ };
-						float dir_side[ 3 ]{ };
-						float max_speed[ 3 ]{ };
-						int found = 0;
-
-						if ( difference( static_cast< float >( i_backup_velo ), static_cast< float >( i_preed_velo ) ) < 5.f ) {
-							for ( float angle = 15.f; angle < 30.f && !aa_spent( ); angle += 5.f ) {
-								g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
-								const float mVel  = hypotf( g_prediction.backup_data.m_velocity.m_x, g_prediction.backup_data.m_velocity.m_y );
-								const float ideal = rad2deg( atanf( angle / mVel ) );
-								c_vector dvelo    = g_ctx.m_local->get_velocity( );
-								dvelo.m_z         = 0.f;
-								c_angle velo_angle = dvelo.to_angle2( );
-								c_angle delta = velo_angle - c_vector( trace.m_plane.m_normal.m_x * -1.f, trace.m_plane.m_normal.m_y * -1.f, 0.f ).to_angle2( );
-								delta.normalize( );
-								if ( delta.m_y >= 0.f )
-									wall_angle.m_y += ideal;
-								else
-									wall_angle.m_y -= ideal;
-
-								const float rotation2    = deg2rad( wall_angle.m_y - cmd->m_view_point.m_y );
-								const float cos_rot2     = std::cosf( rotation2 );
-								const float sin_rot2     = std::sinf( rotation2 );
-								const float forwardmove2 = cos_rot2 * 450.f;
-								const float sidemove2    = -sin_rot2 * 450.f;
-								cmd->m_forward_move      = forwardmove2;
-								cmd->m_side_move         = sidemove2;
-
-								const c_vector b_velo = g_ctx.m_local->get_velocity( );
-								g_prediction.begin( g_ctx.m_local, cmd );
-								g_prediction.end( g_ctx.m_local );
-								aa_sims++;
-								const c_vector p_velo = g_ctx.m_local->get_velocity( );
-
-								if ( g_prediction.is_target_predict_z_velocity( b_velo.m_z ) &&
-								     g_prediction.is_target_predict_z_velocity( p_velo.m_z ) ) {
-									if ( p_velo.length_2d( ) > b_velo.length_2d( ) && found < 3 ) {
-										dir_fwd[ found ]   = forwardmove2;
-										dir_side[ found ]  = sidemove2;
-										max_speed[ found ] = p_velo.length_2d( ) - b_velo.length_2d( );
-										found++;
-									}
-								}
-							}
-
-							cmd->m_forward_move = forwardmove_2;
-							cmd->m_side_move    = sidemove_2;
-
-							float mxsp          = 0.f;
-							int index_max_speed = -1;
-							for ( int k = 0; k < found; k++ ) {
-								if ( max_speed[ k ] > mxsp ) {
-									index_max_speed = k;
-									mxsp            = max_speed[ k ];
-								}
-							}
-							if ( index_max_speed != -1 ) {
-								cmd->m_forward_move = dir_fwd[ index_max_speed ];
-								cmd->m_side_move    = dir_side[ index_max_speed ];
-							}
-						}
+			if ( ( g_prediction.is_target_predict_z_velocity( g_prediction.backup_data.m_velocity.m_z ) ||
+			       g_prediction.is_target_predict_z_velocity( g_ctx.m_local->get_velocity( ).m_z ) ) &&
+			     g_prediction.backup_data.m_velocity.length_2d( ) != 0.f && g_ctx.m_local->get_velocity( ).length_2d( ) != 0.f ) {
+				static float warm_speed    = 0.f;
+				static int warm_speed_tick = -1;
+				bool speed_warm            = false;
+				if ( warm_speed != 0.f && g_interfaces.m_global_vars_base->m_tick_count - warm_speed_tick <= 2 ) {
+					g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
+					key_move( warm_speed );
+					g_prediction.begin( g_ctx.m_local, cmd );
+					g_prediction.end( g_ctx.m_local );
+					aa_sims++;
+					if ( g_prediction.is_target_predict_z_velocity( g_ctx.m_local->get_velocity( ).m_z ) ) {
+						forwardmove_2   = cmd->m_forward_move;
+						sidemove_2      = cmd->m_side_move;
+						warm_speed_tick = g_interfaces.m_global_vars_base->m_tick_count;
+						speed_warm      = true;
+					}
+				}
+				for ( int i = speed_warm ? 0 : 450; i > 0 && !aa_spent( ); i -= 45 ) {
+					g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
+					key_move( static_cast< float >( i ) );
+					g_prediction.begin( g_ctx.m_local, cmd );
+					g_prediction.end( g_ctx.m_local );
+					aa_sims++;
+					if ( g_prediction.is_target_predict_z_velocity( g_ctx.m_local->get_velocity( ).m_z ) ) {
+						forwardmove_2   = cmd->m_forward_move;
+						sidemove_2      = cmd->m_side_move;
+						warm_speed      = static_cast< float >( i );
+						warm_speed_tick = g_interfaces.m_global_vars_base->m_tick_count;
+						break;
 					}
 				}
 
-				if ( difference( trace_4.m_end.m_x, trace_2.m_end.m_x ) > 1.f && difference( trace_4.m_end.m_y, trace_2.m_end.m_y ) > 1.f ) {
-					if ( cmd->m_forward_move < 0.f && cmd->m_buttons & in_forward )
-						cmd->m_forward_move = 450.f;
-					if ( cmd->m_forward_move > 0.f && cmd->m_buttons & in_back )
-						cmd->m_forward_move = -450.f;
-					if ( cmd->m_side_move < 0.f && cmd->m_buttons & in_moveright )
-						cmd->m_side_move = 450.f;
-					if ( cmd->m_side_move > 0.f && cmd->m_buttons & in_moveleft )
-						cmd->m_side_move = -450.f;
+				const int i_preed_velo = static_cast< int >( g_ctx.m_local->get_velocity( ).length_2d( ) );
+				cmd->m_forward_move    = forwardmove_2;
+				cmd->m_side_move       = sidemove_2;
+
+				float dir_fwd[ 3 ]{ };
+				float dir_side[ 3 ]{ };
+				float max_speed[ 3 ]{ };
+				int found = 0;
+
+				if ( difference( static_cast< float >( i_backup_velo ), static_cast< float >( i_preed_velo ) ) < 5.f ) {
+					for ( float angle = 15.f; angle < 30.f && !aa_spent( ); angle += 5.f ) {
+						g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
+						const float mVel   = hypotf( g_prediction.backup_data.m_velocity.m_x, g_prediction.backup_data.m_velocity.m_y );
+						const float ideal  = rad2deg( atanf( angle / mVel ) );
+						c_vector dvelo     = g_ctx.m_local->get_velocity( );
+						dvelo.m_z          = 0.f;
+						c_angle velo_angle = dvelo.to_angle2( );
+						c_angle delta      = velo_angle - c_vector( trace.m_plane.m_normal.m_x * -1.f, trace.m_plane.m_normal.m_y * -1.f, 0.f ).to_angle2( );
+						delta.normalize( );
+						if ( delta.m_y >= 0.f )
+							wall_angle.m_y += ideal;
+						else
+							wall_angle.m_y -= ideal;
+
+						const float rotation2    = deg2rad( wall_angle.m_y - cmd->m_view_point.m_y );
+						const float forwardmove2 = std::cosf( rotation2 ) * 450.f;
+						const float sidemove2    = -std::sinf( rotation2 ) * 450.f;
+						cmd->m_forward_move      = forwardmove2;
+						cmd->m_side_move         = sidemove2;
+
+						const c_vector b_velo = g_ctx.m_local->get_velocity( );
+						g_prediction.begin( g_ctx.m_local, cmd );
+						g_prediction.end( g_ctx.m_local );
+						aa_sims++;
+						const c_vector p_velo = g_ctx.m_local->get_velocity( );
+
+						if ( g_prediction.is_target_predict_z_velocity( b_velo.m_z ) && g_prediction.is_target_predict_z_velocity( p_velo.m_z ) &&
+						     p_velo.length_2d( ) > b_velo.length_2d( ) && found < 3 ) {
+							dir_fwd[ found ]   = forwardmove2;
+							dir_side[ found ]  = sidemove2;
+							max_speed[ found ] = p_velo.length_2d( ) - b_velo.length_2d( );
+							found++;
+						}
+					}
+
+					cmd->m_forward_move = forwardmove_2;
+					cmd->m_side_move    = sidemove_2;
+
+					float mxsp          = 0.f;
+					int index_max_speed = -1;
+					for ( int k = 0; k < found; k++ ) {
+						if ( max_speed[ k ] > mxsp ) {
+							index_max_speed = k;
+							mxsp            = max_speed[ k ];
+						}
+					}
+					if ( index_max_speed != -1 ) {
+						cmd->m_forward_move = dir_fwd[ index_max_speed ];
+						cmd->m_side_move    = dir_side[ index_max_speed ];
+					}
 				}
-			} else {
-				if ( cmd->m_forward_move < 0.f && cmd->m_buttons & in_forward )
-					cmd->m_forward_move = 450.f;
-				if ( cmd->m_forward_move > 0.f && cmd->m_buttons & in_back )
-					cmd->m_forward_move = -450.f;
-				if ( cmd->m_side_move < 0.f && cmd->m_buttons & in_moveright )
-					cmd->m_side_move = 450.f;
-				if ( cmd->m_side_move > 0.f && cmd->m_buttons & in_moveleft )
-					cmd->m_side_move = -450.f;
 			}
-		}
+
+			if ( difference( trace_4.m_end.m_x, trace_2.m_end.m_x ) > 1.f && difference( trace_4.m_end.m_y, trace_2.m_end.m_y ) > 1.f )
+				key_wins( );
+		} else
+			key_wins( );
 	}
 
 	g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
@@ -1223,7 +1249,6 @@ void n_movement::impl_t::auto_align_botox( c_user_cmd* cmd )
 		if ( std::fabs( inward_fwd ) < 0.01f && std::fabs( inward_side ) < 0.01f )
 			return;
 
-		g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
 		c_user_cmd test_cmd = *cmd;
 		g_prediction.begin( g_ctx.m_local, &test_cmd );
 		g_prediction.end( g_ctx.m_local );

@@ -264,7 +264,44 @@ std::string n_hud_font::impl_t::add_file( const std::string& display_name )
 	if ( GetFileAttributesA( path.c_str( ) ) == INVALID_FILE_ATTRIBUTES ) {
 		botox_dbg_log( "HUDFONT: \"%s\" is no file (%s), using as family", display_name.c_str( ), path.c_str( ) );
 		family = display_name;
-	} else if ( std::find( m_in_set.begin( ), m_in_set.end( ), path ) == m_in_set.end( ) ) {
+	} else
+		family = queue_path( path );
+
+	if ( family.empty( ) ) {
+		g_logger.print( "\"" + display_name + "\" could not be read (" + path + ")\n", "[hud font]" );
+		return { };
+	}
+
+	/* what pango gets for this family: FcFontMatch reads the sets the add writes, so it runs after it, text thread */
+	{
+		std::lock_guard< std::mutex > lock( m_job_mutex );
+		m_job_family = family;
+		m_job_queued = true;
+	}
+
+	return family;
+}
+
+std::string n_hud_font::impl_t::add_font_file( const std::string& path )
+{
+	const std::string family = queue_path( path );
+	if ( !family.empty( ) ) {
+		std::lock_guard< std::mutex > lock( m_job_mutex );
+		m_job_family = family;
+		m_job_queued = true;
+	}
+	return family;
+}
+
+std::string n_hud_font::impl_t::queue_path( const std::string& path )
+{
+	const auto& api = fc( );
+	void* config    = api.ok ? api.get_current( ) : nullptr;
+	if ( !config || !api.get_fonts( config, k_set_application ) )
+		return { };
+
+	std::string family;
+	if ( std::find( m_in_set.begin( ), m_in_set.end( ), path ) == m_in_set.end( ) ) {
 		/* query + substitute only touch the new pattern ( and read config ): fine here. the add is queued */
 		std::vector< void* > faces;
 		int count = 1;
@@ -305,18 +342,6 @@ std::string n_hud_font::impl_t::add_file( const std::string& display_name )
 			family = pattern_string( api, pattern, "family" );
 			api.pattern_destroy( pattern );
 		}
-	}
-
-	if ( family.empty( ) ) {
-		g_logger.print( "\"" + display_name + "\" could not be read (" + path + ")\n", "[hud font]" );
-		return { };
-	}
-
-	/* what pango gets for this family: FcFontMatch reads the sets the add writes, so it runs after it, text thread */
-	{
-		std::lock_guard< std::mutex > lock( m_job_mutex );
-		m_job_family = family;
-		m_job_queued = true;
 	}
 
 	return family;

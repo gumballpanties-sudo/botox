@@ -156,6 +156,7 @@ namespace n_misc
 		/* every cmd, dead too (resets its tries) */
 		void auto_buy( );
 		int m_auto_buy_tries = 0;
+		void auto_revive( );
 
 	private:
 		void draw_watermark( );

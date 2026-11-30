@@ -3,6 +3,7 @@
 #include "movement.h"
 #include "../prediction/prediction.h"
 #include "texturebug_common.h"
+#include "texturebug.h"
 #include "edgebug.h"
 #include "edge_catch.h"
 #include "edge_skip.h"
@@ -20,6 +21,7 @@ extern void botox_dbg_log( const char* fmt, ... );
 extern bool botox_is_ladder_trace( const trace_t& tr );
 extern bool g_edge_surf_active;
 extern bool g_air_stuck_owns_cmd;
+extern bool g_air_align_owns;
 
 float es_ulp( const float a )
 {
@@ -58,6 +60,11 @@ bool edge_surf_latched( const c_user_cmd* cmd )
 
 /* air_align.cpp: its key near a ps point on a ledge top = that pin is edge surf's ( set in movement pre before its yields ) */
 extern bool g_air_align_ledge;
+
+static bool edge_surf_key_down( )
+{
+	return GET_VARIABLE( g_variables.m_edge_surf, bool ) && !g_ctx.m_eject_restoring && g_input.check_input( &GET_VARIABLE( g_variables.m_edge_surf_key, key_bind_t ) );
+}
 
 bool edge_surf_armed( )
 {
@@ -310,6 +317,10 @@ bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held )
 		n_es::new_fall( s_mem );
 		return off( !armed ? "key" : "ground" );
 	}
+	/* rising = a new jump too: a grounded tick with a jump trick key / wall climb catch down never gets here ( texturebug.cpp ), the miss marks
+	   piled up over bhops ( log 11-29 nuke curb: two standing misses, the third jump's hk 2.78 sat hands off ) */
+	if ( start.m_velocity.m_z > 0.f )
+		n_es::new_fall( s_mem );
 	if ( start.m_move_type != e_move_types::move_type_walk )
 		return off( "move" );
 	/* act Q stood you up: your held duck stays off until the feet pass that top ( a re-duck = feet +9 + 2.0 duck speed a toggle ), only while we own it */
@@ -376,6 +387,16 @@ bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held )
 		const float a = deg2rad( cmd->m_view_point.m_y ), f = g_movement.m_user_forward_move_raw, sm = g_movement.m_user_side_move_raw;
 		in.wx = f * std::cosf( a ) + sm * std::sinf( a );
 		in.wy = f * std::sinf( a ) - sm * std::cosf( a );
+		/* WASD down ( edge surf's own key only: eb paths + air align's ledge handoff keep theirs ): act W flies the move as it reached texture bug
+		   ( auto strafe in, auto align not ). air align owning this cmd = its move, not yours */
+		in.keys = edge_surf_key_down( ) && !g_air_align_owns && ( f != 0.f || sm != 0.f );
+		if ( in.keys ) {
+			const float b = deg2rad( g_texturebug.m_input_yaw ), uf = g_texturebug.m_input_forward, us = g_texturebug.m_input_side;
+			const float ux = uf * std::cosf( b ) + us * std::sinf( b ), uy = uf * std::sinf( b ) - us * std::cosf( b );
+			in.user.yaw  = rad2deg( std::atan2f( uy, ux ) );
+			in.user.wish = std::min( std::sqrtf( ux * ux + uy * uy ), n_es::k_wish_max );
+			in.keys      = in.user.wish > 0.f;
+		}
 	}
 	const n_es::out_t r = n_es::tick( w, s_mem, cmd->m_command_number, in );
 	w.reset( );

@@ -1136,12 +1136,22 @@ static const char* k_hud_color = R"js(
 // iife: a top-level var is a CSGOHud global, every run overwrote gen -> no old loop ever stopped
 (function() { try {
     var cp = $.GetContextPanel();
-    var col = ${color}, bg = ${bgcolor}, blend = ${dashblend}, dashwash = ${dashwash};
+    var col = ${color}, bg = ${bgcolor}, blend = ${dashblend}, dashwash = ${dashwash}, add = ${addblend};
+
+    /* additive option: inline blend on every panel we tint. null only right after additive was on,
+       the classic pack sets its own inline SRGBadditive on some of these and null wipes it */
+    if ( typeof BxAddDirty === 'undefined' ) BxAddDirty = false;
+    var doblend = add !== null || BxAddDirty;
+    var setblend = function( p, own ) {
+        if ( doblend ) try { p.style.S2MixBlendMode = own ? add : null; } catch(e) {}
+    };
 
     // one try per write: a rejected value aborts the rest of the script
     var paint = function( cls, prop, value ) {
-        for ( var p of cp.FindChildrenWithClassTraverse( cls ) )
+        for ( var p of cp.FindChildrenWithClassTraverse( cls ) ) {
             try { p.style[ prop ] = value; } catch(e) {}
+            setblend( p, true );
+        }
     };
 
     /* stock css = wash-color-fast. washColor after it overwrote the SAME property with the slow
@@ -1156,8 +1166,11 @@ static const char* k_hud_color = R"js(
     var crit = !${moi} && ha && ha.BHasClass( 'hud-HA--critical' );
 
     var wash = function( cls, value ) {
-        for ( var p of cp.FindChildrenWithClassTraverse( cls ) )
-            setwash( p, crit && p.BHasClass( 'hud-HA-icon--health' ) ? null : value );
+        for ( var p of cp.FindChildrenWithClassTraverse( cls ) ) {
+            var own = !( crit && p.BHasClass( 'hud-HA-icon--health' ) );
+            setwash( p, own ? value : null );
+            setblend( p, own );
+        }
     };
 
     paint( 'cl-hud-color', 'color', col );
@@ -1185,7 +1198,8 @@ static const char* k_hud_color = R"js(
        moi also dims what paint() tints: bars opacity 0.9, health label baseText #ccc under the
        wash, icon containers 0.65, health ProgressBarLeft already hud-coloured (wash = col^2).
        so bars wash white + fill = col, all forced to 1.0 -> one colour everywhere */
-    BxHudCol = col; BxHudMoi = ${moi}; BxBarsKey = '';
+    BxAddDirty = add !== null;
+    BxHudCol = col; BxHudMoi = ${moi}; BxHudAdd = add; BxBarsKey = '';
 
     if ( typeof BxBarsDirty === 'undefined' ) BxBarsDirty = false;
 
@@ -1204,42 +1218,49 @@ static const char* k_hud_color = R"js(
             var hb = ha ? ha.FindChildTraverse( 'HealthBar' ) : null;
             var ab = ha ? ha.FindChildTraverse( 'ArmorBar' ) : null;
 
-            var set = function( p, w, s, keep_wash, fill, op ) {
+            // moi only (no classic pack inline blend here) -> null blend = css blend, always safe
+            var set = function( p, w, s, keep_wash, fill, op, b ) {
                 if ( !p ) return;
-                if ( !keep_wash )
+                if ( !keep_wash ) {
                     setwash( p, w );
+                    try { p.style.S2MixBlendMode = b; } catch(e) {}
+                }
                 try { p.style.saturation = s; } catch(e) {}
                 try { p.style.opacity = op; } catch(e) {}
                 for ( var l of p.FindChildrenWithClassTraverse( 'ProgressBarLeft' ) )
                     try { l.style.backgroundColor = fill; } catch(e) {}
             };
 
-            var dims = function( c, i ) {
+            var dims = function( c, i, b ) {
                 if ( !ha ) return;
-                for ( var p of ha.FindChildrenWithClassTraverse( 'hud-HA-health-label' ) )
+                for ( var p of ha.FindChildrenWithClassTraverse( 'hud-HA-health-label' ) ) {
                     try { p.style.color = c; } catch(e) {}
-                for ( var p of ha.FindChildrenWithClassTraverse( 'hud-HA-armor-label' ) )
+                    try { p.style.S2MixBlendMode = b; } catch(e) {}
+                }
+                for ( var p of ha.FindChildrenWithClassTraverse( 'hud-HA-armor-label' ) ) {
                     try { p.style.color = c; } catch(e) {}
+                    try { p.style.S2MixBlendMode = b; } catch(e) {}
+                }
                 for ( var p of ha.FindChildrenWithClassTraverse( 'hud-HA-icon-container' ) )
                     try { p.style.opacity = i; } catch(e) {}
             };
 
             if ( on && ha ) {
                 var red = ha.BHasClass( 'hud-HA--on-damage' ) || ha.BHasClass( 'hud-HA--critical' );
-                var key = ( red ? 'r' : 'c' ) + BxHudCol;
+                var key = ( red ? 'r' : 'c' ) + BxHudCol + BxHudAdd;
                 if ( key !== BxBarsKey ) {
                     // red: fill null -> moi css red .ProgressBarLeft, sat 1.0 so critical isn't greyed
-                    set( hb, '#ffffff', '1.0', false, red ? null : BxHudCol, '1.0' );
-                    set( ab, '#ffffff', '1.0', false, BxHudCol, '1.0' );
-                    dims( '#ffffff', '1.0' );
+                    set( hb, '#ffffff', '1.0', false, red ? null : BxHudCol, '1.0', red ? null : BxHudAdd );
+                    set( ab, '#ffffff', '1.0', false, BxHudCol, '1.0', BxHudAdd );
+                    dims( '#ffffff', '1.0', BxHudAdd );
                     BxBarsKey = key;
                     BxBarsDirty = true;
                 }
             } else if ( !on && BxBarsDirty ) {
-                set( hb, null, null, false, null, null );
+                set( hb, null, null, false, null, null, null );
                 // stock ArmorBar carries cl-hud-wash-color: paint() owns that wash
-                set( ab, null, null, ab && ab.BHasClass( 'cl-hud-wash-color' ), null, null );
-                dims( null, null );
+                set( ab, null, null, ab && ab.BHasClass( 'cl-hud-wash-color' ), null, null, null );
+                dims( null, null, null );
                 BxBarsDirty = false;
             }
         } catch(e) {}
@@ -1255,10 +1276,15 @@ static const char* k_hud_color = R"js(
 static const char* k_ammo_pip_color = R"js(
 try {
     var cp = $.GetContextPanel();
+    var blend = ${pipblend}; // undefined = leave blend alone
 
     for ( var name of [ 'AmmoAnim__BulletIcon', 'AmmoAnim__ShellIcon' ] ) {
         for ( var pip of cp.FindChildrenWithClassTraverse(name) ) {
-            if ( pip.BHasClass(name + '--Red') ) {
+            var red = pip.BHasClass(name + '--Red');
+            if ( blend !== undefined )
+                try { pip.style.S2MixBlendMode = red ? null : blend; } catch(e) {}
+
+            if ( red ) {
                 try { pip.style.washColorFast = null; } catch(e) {}
                 try { pip.style.washColor = null; } catch(e) {}
                 continue;
@@ -1275,6 +1301,7 @@ static const char* k_weapon_icon_color = R"js(
 try {
     var cp = $.GetContextPanel();
     var custom = '${iconcolor}';
+    var blend = ${iconblend};
 
     for ( var icon of cp.FindChildrenWithClassTraverse('weapon-selection-item-icon-main') ) {
         /* override off -> wipe our wash and hand the icon back to the css. TeamSCALEFORM's
@@ -1284,6 +1311,7 @@ try {
             try { icon.style.washColorFast = null; } catch(e) {}
             try { icon.style.washColor = null; } catch(e) {}
             try { icon.style.opacity = null; } catch(e) {}
+            try { icon.style.S2MixBlendMode = null; } catch(e) {}
             continue;
         }
 
@@ -1300,6 +1328,7 @@ try {
         }
 
         try { icon.style.opacity = null; } catch(e) {}
+        try { icon.style.S2MixBlendMode = stock ? null : blend; } catch(e) {}
         if ( stock ) {
             try { icon.style.washColor = null; } catch(e) {}
             continue;
@@ -1311,6 +1340,8 @@ try {
 )js";
 
 static bool s_icon_wash_written = false;
+static bool s_hud_additive      = false; // hud color on + additive, set by hud_color( )
+static constexpr const char* k_additive_blend = "'SRGBadditive'";
 
 static void apply_weapon_icon_color( )
 {
@@ -1328,6 +1359,7 @@ static void apply_weapon_icon_color( )
 
 	std::string js = k_weapon_icon_color;
 	replace_str( js, "${iconcolor}", g_scaleform.m_icon_wash );
+	replace_str( js, "${iconblend}", s_hud_additive ? k_additive_blend : "null" );
 
 	run_on( root, js.c_str( ) );
 }
@@ -1393,9 +1425,11 @@ void n_scaleform::impl_t::hud_color( )
 	static unsigned int applied_to = 0;
 	static float last_reapply      = 0.f;
 	static bool applied_moi        = false;
+	static bool applied_add        = false;
 
-	const bool enabled = GET_VARIABLE( g_variables.m_panorama_hud_color, bool ) && !g_ctx.m_eject_restoring;
-	const bool moi     = g_moi_hud.serving( );
+	const bool enabled  = GET_VARIABLE( g_variables.m_panorama_hud_color, bool ) && !g_ctx.m_eject_restoring;
+	const bool moi      = g_moi_hud.serving( );
+	const bool additive = enabled && GET_VARIABLE( g_variables.m_panorama_hud_color_additive, bool );
 
 	if ( !enabled && !applied )
 		return;
@@ -1417,7 +1451,7 @@ void n_scaleform::impl_t::hud_color( )
 	const unsigned int wanted = GET_VARIABLE( g_variables.m_panorama_hud_color_value, c_color ).get_u32( );
 	const float now           = g_interfaces.m_global_vars_base ? g_interfaces.m_global_vars_base->m_real_time : 0.f;
 
-	if ( enabled && applied && applied_to == wanted && applied_moi == moi && now - last_reapply < 1.f )
+	if ( enabled && applied && applied_to == wanted && applied_moi == moi && applied_add == additive && now - last_reapply < 1.f )
 		return;
 
 	last_reapply = now;
@@ -1431,24 +1465,28 @@ void n_scaleform::impl_t::hud_color( )
 	replace_str( js, "${bgcolor}", enabled ? "'" + panorama_hex( hsv_transform( chosen, 0.85f, 0.75f ) ) + "'" : "null" );
 	const bool classic = GET_VARIABLE( g_variables.m_scaleform, bool ) && GET_VARIABLE( g_variables.m_scaleform_style, int ) != 0 &&
 	                     !g_ctx.m_eject_restoring;
-	replace_str( js, "${dashblend}", enabled ? "'normal'" : classic ? "'SRGBAdditive'" : "null" );
+	replace_str( js, "${dashblend}", additive ? k_additive_blend : enabled ? "'normal'" : classic ? "'SRGBAdditive'" : "null" );
 	replace_str( js, "${dashwash}", "'" + panorama_hex( radar_location_wash( enabled, chosen ) ) + "'" );
 	replace_str( js, "${moi}", moi ? "true" : "false" );
+	replace_str( js, "${addblend}", additive ? k_additive_blend : "null" );
 
 	run_on( m_hud_color_root, js.c_str( ) );
 
-	m_icon_wash = enabled ? panorama_hex( hsv_transform( chosen, 0.96f, 0.18f ) ) : std::string( );
+	s_hud_additive = additive;
+	m_icon_wash    = enabled ? panorama_hex( hsv_transform( chosen, 0.96f, 0.18f ) ) : std::string( );
 	apply_weapon_icon_color( );
 
 	applied     = enabled;
 	applied_to  = wanted;
 	applied_moi = moi;
+	applied_add = additive;
 }
 
 void n_scaleform::impl_t::ammo_pip_color( )
 {
 	static unsigned int applied_to = 0;
 	static float last_reapply      = 0.f;
+	static bool applied_add        = false;
 
 	if ( !m_uiengine ) {
 		m_uiengine = g_interfaces.m_panorama->access_ui_engine( );
@@ -1459,6 +1497,7 @@ void n_scaleform::impl_t::ammo_pip_color( )
 	if ( !m_pip_color_root || !m_uiengine->is_valid_panel_ptr( m_pip_color_root ) ) {
 		m_pip_color_root = get_panel( HASH_BT( "CSGOHud" ) );
 		applied_to       = 0;
+		applied_add      = false; // new hud = none of our blend on it
 
 		if ( !m_pip_color_root )
 			return;
@@ -1477,17 +1516,20 @@ void n_scaleform::impl_t::ammo_pip_color( )
 	const unsigned int wanted = chosen.get_u32( );
 	const float now           = g_interfaces.m_global_vars_base ? g_interfaces.m_global_vars_base->m_real_time : 0.f;
 
-	if ( applied_to == wanted && now - last_reapply < 1.f )
+	if ( applied_to == wanted && applied_add == s_hud_additive && now - last_reapply < 1.f )
 		return;
 
 	last_reapply = now;
 
+	// blend untouched unless additive is on or was on last write ( classic pack inline blend survives )
 	std::string js = k_ammo_pip_color;
 	replace_str( js, "${color}", panorama_hex( chosen ) );
+	replace_str( js, "${pipblend}", s_hud_additive ? k_additive_blend : applied_add ? "null" : "undefined" );
 
 	run_on( m_pip_color_root, js.c_str( ) );
 
-	applied_to = wanted;
+	applied_to  = wanted;
+	applied_add = s_hud_additive;
 }
 
 void n_scaleform::impl_t::weapon_icon_color( )

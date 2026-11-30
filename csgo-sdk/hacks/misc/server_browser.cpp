@@ -86,7 +86,6 @@ namespace
 			server.m_name = first == std::string::npos ? server.m_address : name.substr( first, name.find_last_not_of( " \t\r\n" ) - first + 1 );
 
 			server.m_map         = item->m_szMap;
-			server.m_app_id      = item->m_nAppID;
 			server.m_players     = item->m_nPlayers;
 			server.m_max_players = item->m_nMaxPlayers;
 			server.m_bots        = item->m_nBotPlayers;
@@ -181,33 +180,27 @@ void n_server_browser::impl_t::start( )
 	ISteamMatchmakingServers* const servers = matchmaking_servers( );
 
 	status_t status;
-	status.m_version        = patch_version( );
-	status.m_app_id         = SteamUtils ? SteamUtils->GetAppID( ) : 0;
 	status.m_secure_allowed = secure_allowed( );
-	status.m_no_steam       = !servers || !status.m_app_id;
+	status.m_no_steam       = !servers;
 	status.m_refreshing     = !status.m_no_steam;
-
-	std::vector< std::uint32_t > apps{ status.m_app_id };
-	for ( const std::uint32_t app : k_csgo_apps )
-		if ( app != status.m_app_id )
-			apps.push_back( app );
 
 	{
 		std::scoped_lock lock( m_mutex );
 		m_servers.clear( );
 		m_status  = status;
-		m_pending = status.m_no_steam ? 0 : static_cast< int >( apps.size( ) );
+		m_pending = status.m_no_steam ? 0 : static_cast< int >( std::size( k_csgo_apps ) );
 		m_generation++;
 	}
 	if ( status.m_no_steam )
 		return;
 
 	/* ponytail: one internet list per app, no paging; a steam cap on huge lists drops servers past it */
+	const std::string version = patch_version( );
 	std::vector< MatchMakingKeyValuePair_t > filters;
-	if ( !status.m_version.empty( ) )
-		filters.emplace_back( "version_match", status.m_version.c_str( ) );
+	if ( !version.empty( ) )
+		filters.emplace_back( "version_match", version.c_str( ) );
 
-	for ( const std::uint32_t app : apps ) {
+	for ( const std::uint32_t app : k_csgo_apps ) {
 		/* steam wants &pointer to one contiguous array ( tf_quickplay_ui.cpp:875 ) */
 		MatchMakingKeyValuePair_t* list = filters.data( );
 		if ( void* const request = servers->RequestInternetServerList( app, &list, static_cast< uint32 >( filters.size( ) ), &s_response ) )

@@ -338,7 +338,9 @@ namespace
 			}
 		}
 		const float over9         = s.z - k_duck_delta - floor_z;
-		const bool floor_blocks   = solid && ( skin ? over9 > -k_dist_eps && over9 < n_route::k_skin_hi - 2.f : over9 < 0.f );
+		/* CanUnduck ( cs_gamemovement.cpp:1181 ) = the hull traced 9 down: an end inside the floor's 1/32 skin is no hit
+		   ( trace_z's rule ), so only an end AT / under the face refuses */
+		const bool floor_blocks   = solid && ( skin ? over9 > -k_dist_eps && over9 < n_route::k_skin_hi - 2.f : over9 <= -k_dist_eps );
 		const bool ceiling_blocks = s.z + k_hull_stand > s.ceiling + k_dist_eps;
 		if ( !held && s.ducking && !s.on_ground && ( floor_blocks || ceiling_blocks ) ) {
 			s.duck_amount = 1.f;
@@ -390,8 +392,6 @@ namespace
 		if ( !duck_allowed( s ) )
 			duck_held = false;
 
-		bool ground_entity = s.on_ground;
-
 		s.stamina = ( std::max )( 0.f, s.stamina - stamina_per_tick( ) );
 		if ( !s.on_ground )
 			s.fall = -s.vz;
@@ -399,6 +399,10 @@ namespace
 		const float z_pre_duck = s.z;
 		sim_duck( s, duck_held, floor_z, solid, skin );
 		const float stance_dz = s.z - z_pre_duck;
+		/* read AFTER the duck: an air unduck 9..11 over a floor is grounded by FinishUnDuck's own CategorizePosition, and the
+		   tick's last one reads the ground entity live ( gamemovement.cpp:4646 ) = moves it onto the floor that same tick.
+		   log 11-29: unduck 10.002 over -163.969 landed ON it, stamina 0 */
+		bool ground_entity = s.on_ground;
 
 		s.vz -= half_g;
 		if ( jump ) {
@@ -2183,6 +2187,13 @@ namespace n_route
 									if ( ( ducked && !point.allow_duck ) || ( !ducked && !point.allow_stand ) )
 										break;
 
+									/* grounded by the unduck's own CategorizePosition ( up to 2 over ): WalkMove carries the hull off the
+									   edge before the tick's last one, so nothing moves it onto the floor. sim_tick's s.z is the snapped one */
+									const float un_z   = z_in - k_duck_delta;
+									const bool by_duck = ducked_in && !s.ducked &&
+									                     trace_z( un_z, un_z - k_ground_catch, k_hull_stand, target_z - k_dist_eps, false ).hit;
+									const float eb_z   = by_duck ? un_z : s.z;
+
 									node_t made;
 									made.st           = s;
 									made.st.z         = target_z;
@@ -2190,7 +2201,7 @@ namespace n_route
 									made.st.on_ground = false; /* an edgebug never lands: the fall goes on */
 									made.st.fall      = 0.f;
 									made.cost         = node.cost + leg_cost;
-									push_leg( made, arr_named( point.type, ducked ), s.z, -vz_in, s.z - target_z, std::fabs( s.z - target_z ) );
+									push_leg( made, arr_named( point.type, ducked ), eb_z, -vz_in, eb_z - target_z, std::fabs( eb_z - target_z ) );
 									admit( made );
 									made_any = true;
 									break;

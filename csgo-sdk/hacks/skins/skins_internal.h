@@ -576,8 +576,22 @@ inline create_client_class_fn get_wearable_create_fn( )
 	return nullptr;
 }
 
+/* our gloves are client-made networkables: at highest + 1 the server's next new entity ( dropped gun, nade ) lands on
+   our slot and draws invisible. take a free slot from the top of the 2048 edict range, server never gets that high */
+inline int free_glove_entry( )
+{
+	for ( int entry = 2047; entry >= 1536; entry-- ) {
+		if ( !g_interfaces.m_client_entity_list->get_client_networkable( entry ) )
+			return entry;
+	}
+	return -1;
+}
+
 inline c_base_entity* make_glove( int entry, int serial )
 {
+	if ( entry <= 0 )
+		return nullptr;
+
 	static auto create_fn = get_wearable_create_fn( );
 	if ( !create_fn )
 		return nullptr;

@@ -1,5 +1,5 @@
 #pragma once
-/* botox: address space pressure, sampled ~1 s from end_scene. 32 bit csgo dies on tier0 OUT OF MEMORY ( free 100-220 mb, largest
+/* botox: address space pressure, sampled ~1 s on va_watch_thread ( main.cpp; walk too slow for end_scene ). 32 bit csgo dies on tier0 OUT OF MEMORY ( free 100-220 mb, largest
    hole 0-15 mb at death, ref 11-21 / 11-22 ). va_ballast.h rescues the last asks; this sees it coming: warns, and botox's own big
    asks ( full font atlas, lua growth, lua images ) step back so the engine keeps the holes. tools/va_watch_check.py */
 #ifndef WIN32_LEAN_AND_MEAN

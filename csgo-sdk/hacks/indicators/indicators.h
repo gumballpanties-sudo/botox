@@ -53,6 +53,7 @@ namespace n_indicators
 		void stamina( const bool on_ground );
 		void velocity_graph( const bool on_ground );
 		void units( );
+		void shot_stamina( );
 		void fps_warning( );
 	};
 }

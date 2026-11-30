@@ -317,7 +317,10 @@ void n_edgebug::impl_t::del_frame_start( )
 
 void n_edgebug::impl_t::del_mouse_fix( c_user_cmd* cmd )
 {
-	if ( GET_VARIABLE( g_variables.m_edgebug_style, int ) != 1 || !GET_VARIABLE( g_variables.m_edgebug_del_mouse_fix, bool ) )
+	/* grimv5 UtilityAssist::handle_mousefix = same body ( its vec3_t::clamp remainders yaw ) */
+	const int style = GET_VARIABLE( g_variables.m_edgebug_style, int );
+	if ( !( style == 1 && GET_VARIABLE( g_variables.m_edgebug_del_mouse_fix, bool ) ) &&
+	     !( style == 5 && GET_VARIABLE( g_variables.m_edgebug_grim_mouse_fix, bool ) ) )
 		return;
 	static c_angle last{ };
 	c_angle delta = cmd->m_view_point - last;

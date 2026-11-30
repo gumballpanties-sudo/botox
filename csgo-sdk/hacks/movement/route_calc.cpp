@@ -406,6 +406,11 @@ namespace
 		bool prev_duck    = false;
 		bool prev_walk    = false;
 		bool have_prev    = false;
+		/* [rc duck] / launch planes: duck state + spot one tick back */
+		float prev_amt    = 0.f;
+		bool prev_ducked  = false;
+		bool prev_in_duck = false;
+		c_vector prev_pos{ };
 		float tail[ 6 ]{ };
 		int tail_n = 0;
 		int hang      = 0;
@@ -499,7 +504,7 @@ namespace
 		return roof < FLT_MAX;
 	}
 
-	bool wall_probe( const c_vector& o, c_vector& n, float& gap, float reach = k_wall_reach )
+	bool wall_probe( const c_vector& o, c_vector& n, float& gap, float reach = k_wall_reach, c_vector* raw = nullptr )
 	{
 		constexpr float k_d = 0.70710678f;
 		constexpr float dirs[ 8 ][ 2 ] = { { 1, 0 }, { k_d, k_d }, { 0, 1 }, { -k_d, k_d }, { -1, 0 }, { -k_d, -k_d }, { 0, -1 }, { k_d, -k_d } };
@@ -512,6 +517,8 @@ namespace
 				continue;
 			best = t.m_fraction;
 			n    = c_vector( t.m_plane.m_normal.m_x, t.m_plane.m_normal.m_y, 0.f ).normalized( );
+			if ( raw )
+				*raw = t.m_plane.m_normal;
 		}
 		if ( best == FLT_MAX )
 			return false;
@@ -653,6 +660,25 @@ namespace
 				const float launch_z = z - ( vz + 0.5f * grav ) * n_tick::engine_interval( );
 				botox_dbg_log( "[rc rec] press %d from %9.3f stam %5.2f duck %d | launch z %9.3f vz %7.2f\n", g_rec.presses,
 				               g_rec.prev_z, g_rec.prev_stam, g_rec.prev_duck ? 1 : 0, launch_z, vz );
+				/* launch vz a hair over the sim off odd height floors / beside slanted walls ( log 11-29: +0.05 .. +0.60 u/s,
+				   5 presses, rc_solve --rec `no launch fits` ): the planes the launch tick can clip on + the speed into each */
+				if ( local->get_collideable( ) ) {
+					trace_t ft{ };
+					ft.m_fraction = 1.f;
+					hull_trace( g_rec.prev_pos + c_vector( 0.f, 0.f, 2.f ), g_rec.prev_pos - c_vector( 0.f, 0.f, 4.f ), ft );
+					c_vector wn{ }, wall{ };
+					float wgap       = -1.f;
+					const bool walled = wall_probe( g_rec.prev_pos + c_vector( 0.f, 0.f, 1.f ), wn, wgap, 1.f, &wall );
+					const bool slope  = ft.m_fraction < 1.f && !ft.m_start_solid && ft.m_plane.m_normal.m_z < 0.9999f;
+					if ( slope || ( walled && std::fabs( wall.m_z ) > 0.0005f ) ) {
+						const c_vector v = local->get_velocity( ), fn = slope ? ft.m_plane.m_normal : c_vector( 0.f, 0.f, 1.f );
+						/* log 11-29 eve: bhops off slopes launch 0.1 .. 1.3 u/s over the sim, only with stamina on the clock. vz on the
+						   ground tick + stamina after the jump cost split "left the ground with vz" from "less stamina than read" */
+						botox_dbg_log( "[rc rec]   launch planes: floor n %.4f %.4f %.4f ( into it %.1f u/s ) | wall n %.4f %.4f %.4f gap %.4f ( into it %.1f u/s ) | ground tick vz %.3f | stamina after the jump %.3f\n",
+						               fn.m_x, fn.m_y, fn.m_z, -v.dot_product( fn ), wall.m_x, wall.m_y, wall.m_z, wgap,
+						               walled ? -v.dot_product( wall ) : 0.f, g_rec.prev_vz, stam );
+					}
+				}
 			}
 			if ( !on_ground ) {
 				if ( z > g_rec.apex )
@@ -684,10 +710,28 @@ namespace
 			}
 		}
 
+		/* duck state at a ducked press + at every air duck / unduck: FinishDuck / FinishUnDuck move the origin 9, the log had
+		   only z ( 11-29 7014: +9 late in a fall off an arc that never showed the -9; rc_solve --rec can't fly it ) */
+		const float duck_amt = local->get_duck_amount( );
+		const bool ducked    = local->is_ducked( );
+		const bool duck_key  = cmd && ( cmd->m_buttons & in_duck ) != 0;
+		if ( g_rec.have_prev && !on_ground ) {
+			const float shift = g_rec.prev_ground ? 0.f : ( z - g_rec.prev_z ) - ( g_rec.prev_vz - grav * 0.5f ) * n_tick::engine_interval( );
+			if ( ducking != g_rec.prev_duck || ducked != g_rec.prev_ducked || std::fabs( std::fabs( shift ) - 9.f ) < 0.5f ||
+			     ( g_rec.prev_ground && g_rec.prev_amt > 0.f ) )
+				/* stamina + last tick's vz: ducked presses land with 0.02 .. 0.05 less stamina than the sim books ( log 11-29 eve,
+				   15 of 74 ), a jump cost off by a start vz of ~0.5 would do it */
+				botox_dbg_log( "[rc duck] %s z %9.3f shift %+.3f | amount %.3f -> %.3f | FL_DUCKING %d -> %d | m_bDucked %d -> %d m_bDucking %d | +duck %d ( cmd before ) %d ( cmd now ) | vz before %.3f | stamina %.3f -> %.3f\n",
+				               g_rec.prev_ground ? "press" : "air  ", z, shift, g_rec.prev_amt, duck_amt, g_rec.prev_duck ? 1 : 0, ducking ? 1 : 0,
+				               g_rec.prev_ducked ? 1 : 0, ducked ? 1 : 0, local->is_ducking( ) ? 1 : 0, g_rec.prev_in_duck ? 1 : 0, duck_key ? 1 : 0,
+				               g_rec.prev_vz, g_rec.prev_stam, stam );
+		}
+
 		/* [rc surf]: a pixel surf never sets FL_ONGROUND, so press/land lines are blind to it. the catch
 		   is the tick the fall STOPS with no ground; that z is the pixel. */
 		/* test VELOCITY, not height ( the apex barely moves either ): a real fall loses a whole gravity
 		   step per tick, a clipped move ~0. half a step splits the two at any tickrate, never a constant. */
+		const int hang_before = g_rec.hang;
 		const bool clipped =
 			!on_ground && g_rec.prev_vz <= 0.f && vz > g_rec.prev_vz - grav * 0.5f;
 		if ( g_rec.have_prev && clipped && !g_rec.prev_ground ) {
@@ -792,6 +836,27 @@ namespace
 			}
 		}
 
+		/* tick ENDED inside a marker's window, next tick fell on: FELL PAST only sees crossings, so a press band miss was
+		   silent ( log 11-29 8540: -23.993 stand, stop tick side -450, fell; same z with stop press 0 caught x2 ).
+		   over = height over the seam: rc band says stand needs >= 0.0203 / duck >= 0.0105 for a hard press */
+		if ( g_rec.have_prev && !g_rec.prev_ground && !on_ground && hang_before == 0 && g_rec.hang == 0 && z < g_rec.prev_z ) {
+			const c_vector o = local->get_origin( );
+			for ( std::size_t i = 0; i < data.points.size( ); ++i ) {
+				const route_point_t& pt = data.points[ i ];
+				if ( pt.type != route_pt_pixelsurf )
+					continue;
+				const float dx = pt.pos.m_x - o.m_x, dy = pt.pos.m_y - o.m_y;
+				const float plane = floorf( pt.pos.m_z );
+				if ( dx * dx + dy * dy > 64.f * 64.f || !( g_rec.prev_z > plane && g_rec.prev_z <= plane + 0.03125f ) )
+					continue;
+				const float probe_z = g_rec.prev_z;
+				const c_vector wall_n = log_wall_ground( "ps miss", &probe_z );
+				botox_dbg_log( "[rc ps] marker %d WINDOW MISS: ended %9.4f ( over %.4f ) -> %9.4f | stop tick press %.1f u/s ( tick before %.1f ) duck %d -> %d at %.2f %.2f\n",
+				               static_cast< int >( i ) + 1, g_rec.prev_z, g_rec.prev_z - plane, z, press_into( wish, local->get_velocity( ), wall_n ),
+				               press_into( g_rec.prev_wish, local->get_velocity( ), wall_n ), g_rec.prev_duck ? 1 : 0, ducking ? 1 : 0, o.m_x, o.m_y );
+			}
+		}
+
 		if ( g_rec.started && on_ground ) {
 			if ( ++g_rec.idle > static_cast< int >( 0.5f / n_tick::engine_interval( ) ) ) {
 				botox_dbg_log( "[rc rec] chain over — %d presses\n", g_rec.presses );
@@ -808,6 +873,10 @@ namespace
 		g_rec.prev_duck   = ducking;
 		g_rec.prev_walk   = walk;
 		g_rec.prev_wish   = wish;
+		g_rec.prev_amt     = duck_amt;
+		g_rec.prev_ducked  = ducked;
+		g_rec.prev_in_duck = duck_key;
+		g_rec.prev_pos     = local->get_origin( );
 		g_rec.have_prev   = true;
 	}
 }
@@ -1566,6 +1635,17 @@ void n_movement::impl_t::route_calc( c_user_cmd* cmd )
 		if ( slope_floor && GET_VARIABLE( g_variables.m_route_calc_advanced_readout, bool ) )
 			movement_add_window( 3, "route: point " + std::to_string( i + 1 ) +
 			                            " is on a slope - landings slide there, combos after it may miss. a flat spot is exact" );
+		/* probe reads the head stop at ONE xy. n 0.01 0 -1 ( n.z -0.99995, under the sloped flag ): log 11-29 bangs 20u short
+		   stopped 0.2 lower ( 91.05 vs 91.29 ), slope x offset to 0.005; every tick after shifts that much, a pixel window is 1/32 */
+		const float grade = ceil_pt && pt.wall_normal.m_z < -0.5f ? pt.wall_normal.length_2d( ) / -pt.wall_normal.m_z : 0.f;
+		if ( grade >= 0.002f ) {
+			botox_dbg_log( "[rc pts]     ceiling grade %.4f: head stop moves %.3f per 10u off the probed spot, %.1fu moves it a pixel window\n",
+			               grade, grade * 10.f, 0.03125f / grade );
+			if ( GET_VARIABLE( g_variables.m_route_calc_advanced_readout, bool ) )
+				movement_add_window( 3, "route: point " + std::to_string( i + 1 ) + " ceiling slopes - bang within " +
+				                            std::to_string( static_cast< int >( 0.5f * 0.03125f / grade + 0.5f ) ) +
+				                            "u of the marker, or stand under your bang spot and calculate again" );
+		}
 	}
 
 	for ( std::size_t i = 0; i < in.points.size( ); ++i ) {

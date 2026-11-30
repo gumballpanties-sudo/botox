@@ -31,6 +31,10 @@ namespace n_hud_font
 		/* menu: re-add + re-poke even if nothing changed */
 		void apply_now( );
 
+		/* chud hud: font file ( full path ) -> fontconfig app set, live, same queue / text thread as add_file. game thread.
+		   -> family, "" = unreadable */
+		std::string add_font_file( const std::string& path );
+
 		/* pango hooks ( panorama's text thread ) */
 		void note_fontmap( void* fontmap, int n_families );
 		void note_layout( void* layout );
@@ -49,6 +53,7 @@ namespace n_hud_font
 	private:
 		bool resolve_root( );
 		std::string add_file( const std::string& display_name ); /* -> family name, "" = fontconfig refused */
+		std::string queue_path( const std::string& path );       /* FcFreeTypeQuery faces -> job queue ( once per path ) -> family */
 		void queue_cache_clear( );
 		/* mode: "poke" = relayout every text panel + transform, "tick" = transform on untagged rows only, "off" = undo */
 		void walk( const char* mode, bool report );

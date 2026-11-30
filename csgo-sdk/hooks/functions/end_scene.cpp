@@ -182,12 +182,11 @@ long n_detoured_functions::overlay_end_scene( IDirect3DDevice9* device, long( __
 	}
 
 	/* pressure before the oom: warn on each level change, botox's big asks read n_va_watch::level / room_for */
-	static unsigned long long s_va_next = 0ull;
-	static int s_va_level              = n_va_watch::level_ok;
-	static bool s_ballast_dropped      = false;
-	if ( const unsigned long long now = GetTickCount64( ); now >= s_va_next ) {
-		const int level = n_va_watch::sample( );
-		s_va_next       = now + ( level == n_va_watch::level_ok ? 1000ull : 250ull ); // map load eats 150 mb inside a second
+	/* sampled on va_watch_thread ( main.cpp ): the region walk is 45-60 ms, never here */
+	static int s_va_level         = n_va_watch::level_ok;
+	static bool s_ballast_dropped = false;
+	{
+		const int level = n_va_watch::level( );
 		if ( level == n_va_watch::level_critical && n_va_ballast::left( ) ) {
 			const int dropped = n_va_ballast::drop( );
 			s_ballast_dropped = true;

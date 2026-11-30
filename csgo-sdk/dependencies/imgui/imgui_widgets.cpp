@@ -870,7 +870,8 @@ bool ImGui::ButtonEx( const char* label, const ImVec2& size_arg, ImGuiButtonFlag
 	auto frame_animation = ImAnimationHelper( id + ImHashStr( "frame-animation" ), ImGui::GetIO( ).DeltaTime );
 	frame_animation.Update( pressed || held ? 4.f : -4.f, 1.f, 0.f, 1.f );
 
-	const ImColor accent_color = ImGui::GetColorU32( ImGuiCol_::ImGuiCol_Accent );
+	/* aventum button ( +0x247700 ): flat, no gradient. 23, 51 while pressed; label 149 */
+	const ImColor accent_color = g_menu_aventum ? ImColor( 51, 51, 51, 255 ) : ImColor( ImGui::GetColorU32( ImGuiCol_::ImGuiCol_Accent ) );
 
 	RenderFrame( bb.Min - ImVec2( 2.f, 2.f ), bb.Max + ImVec2( 2.f, 2.f ), ImGui::GetColorU32( ImGuiCol_MenuFrame ), true,
 	             g.Style.FrameRounding );
@@ -887,8 +888,9 @@ bool ImGui::ButtonEx( const char* label, const ImVec2& size_arg, ImGuiButtonFlag
 
 	const ImColor text_color = GetColorU32( ImGuiCol_Text );
 
-	PushStyleColor( ImGuiCol_Text,
-	                ImVec4( text_color.Value.x, text_color.Value.y, text_color.Value.z, text_color.Value.w * text_animation.AnimationData->second ) );
+	PushStyleColor( ImGuiCol_Text, g_menu_aventum ? GetStyleColorVec4( ImGuiCol_TextDisabled )
+	                                              : ImVec4( text_color.Value.x, text_color.Value.y, text_color.Value.z,
+	                                                        text_color.Value.w * text_animation.AnimationData->second ) );
 
 	RenderTextClipped( bb.Min + style.FramePadding + ImVec2( 3.f, 0.f ), bb.Max - style.FramePadding + ImVec2( 3.f, 0.f ), label, NULL, &label_size,
 	                   style.ButtonTextAlign, &bb );
@@ -1344,14 +1346,21 @@ bool ImGui::Checkbox( const char* label, bool* v )
 
 	const bool render_decorations = frame_animation.AnimationData->second != 1.f;
 
-	if ( render_decorations )
-		RenderFrame( check_bb.Min, check_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuFrame ), true, style.FrameRounding );
-
 	const ImColor accent_color = ImGui::GetColorU32( ImGuiCol_::ImGuiCol_Accent );
 
-	RenderFrame( check_bb.Min, check_bb.Max,
-	             ImColor( accent_color.Value.x, accent_color.Value.y, accent_color.Value.z, 1.f * frame_animation.AnimationData->second ), true,
-	             style.FrameRounding );
+	/* aventum checkbox ( +0x241420 ): box top ( on ? accent : 51 ) -> 23, label on = accent, off = 149, no hover state */
+	if ( g_menu_aventum ) {
+		const ImVec4 on( accent_color.Value.x, accent_color.Value.y, accent_color.Value.z, 1.f );
+		const ImU32 top = ColorConvertFloat4ToU32( ImLerp( ImVec4( 51 / 255.f, 51 / 255.f, 51 / 255.f, 1.f ), on, frame_animation.AnimationData->second ) );
+		RenderVerticalGradient( window->DrawList, check_bb.Min, check_bb.Max, top, IM_COL32( 23, 23, 23, 255 ) );
+	} else {
+		if ( render_decorations )
+			RenderFrame( check_bb.Min, check_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuFrame ), true, style.FrameRounding );
+
+		RenderFrame( check_bb.Min, check_bb.Max,
+		             ImColor( accent_color.Value.x, accent_color.Value.y, accent_color.Value.z, 1.f * frame_animation.AnimationData->second ), true,
+		             style.FrameRounding );
+	}
 
 	window->DrawList->AddRect( check_bb.Min, check_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuOutline ), style.FrameRounding );
 
@@ -1360,8 +1369,13 @@ bool ImGui::Checkbox( const char* label, bool* v )
 
 	const ImColor text_color = GetColorU32( ImGuiCol_Text );
 
-	PushStyleColor( ImGuiCol_Text,
-	                ImVec4( text_color.Value.x, text_color.Value.y, text_color.Value.z, text_color.Value.w * text_animation.AnimationData->second ) );
+	if ( g_menu_aventum )
+		PushStyleColor( ImGuiCol_Text, ImLerp( GetStyleColorVec4( ImGuiCol_TextDisabled ),
+		                                       ImVec4( accent_color.Value.x, accent_color.Value.y, accent_color.Value.z, 1.f ),
+		                                       frame_animation.AnimationData->second ) );
+	else
+		PushStyleColor( ImGuiCol_Text,
+		                ImVec4( text_color.Value.x, text_color.Value.y, text_color.Value.z, text_color.Value.w * text_animation.AnimationData->second ) );
 	ImVec2 label_pos = ImVec2( check_bb.Max.x + style.ItemInnerSpacing.x + 2.f, check_bb.Min.y + style.FramePadding.y - 1.f );
 	if ( g.LogEnabled )
 		LogRenderedText( &label_pos, ( g.LastItemData.InFlags & ImGuiItemFlags_MixedValue ) != 0 ? "[~]" : *v ? "[x]" : "[ ]" );
@@ -1507,14 +1521,21 @@ void ImGui::ProgressBar( float fraction, const ImVec2& size_arg, const char* ove
 		return;
 
 	fraction = ImSaturate( fraction );
-	RenderFrame( frame_bb.Min, frame_bb.Max, GetColorU32( ImGuiCol_MenuFrame ), true, style.FrameRounding );
+	if ( g_menu_aventum )
+		RenderVerticalGradient( window->DrawList, frame_bb.Min, frame_bb.Max, IM_COL32( 51, 51, 51, 255 ), IM_COL32( 23, 23, 23, 255 ) );
+	else
+		RenderFrame( frame_bb.Min, frame_bb.Max, GetColorU32( ImGuiCol_MenuFrame ), true, style.FrameRounding );
 	window->DrawList->AddRect( frame_bb.Min, frame_bb.Max, GetColorU32( ImGuiCol_MenuOutline ), style.FrameRounding );
 
 	const float fill = std::floorf( fraction * frame_bb.GetWidth( ) );
 	if ( fill > 0.f ) {
 		const ImColor accent = GetColorU32( ImGuiCol_Accent );
-		window->DrawList->AddRectFilled( frame_bb.Min, ImVec2( frame_bb.Min.x + fill, frame_bb.Max.y ),
-		                                 ImColor( accent.Value.x, accent.Value.y, accent.Value.z, 1.f ), fill > 1.f ? style.FrameRounding : 0.f );
+		if ( g_menu_aventum )
+			RenderVerticalGradient( window->DrawList, frame_bb.Min, ImVec2( frame_bb.Min.x + fill, frame_bb.Max.y ),
+			                        ImColor( accent.Value.x, accent.Value.y, accent.Value.z, 1.f ), IM_COL32( 23, 23, 23, 255 ) );
+		else
+			window->DrawList->AddRectFilled( frame_bb.Min, ImVec2( frame_bb.Min.x + fill, frame_bb.Max.y ),
+			                                 ImColor( accent.Value.x, accent.Value.y, accent.Value.z, 1.f ), fill > 1.f ? style.FrameRounding : 0.f );
 	}
 
 	char percent[ 32 ];
@@ -1522,7 +1543,7 @@ void ImGui::ProgressBar( float fraction, const ImVec2& size_arg, const char* ove
 
 	// resting slider text alpha ( SliderScalar animation floor )
 	const ImVec4 text = GetStyleColorVec4( ImGuiCol_Text );
-	PushStyleColor( ImGuiCol_Text, ImVec4( text.x, text.y, text.z, text.w * 0.5f ) );
+	PushStyleColor( ImGuiCol_Text, g_menu_aventum ? GetStyleColorVec4( ImGuiCol_TextDisabled ) : ImVec4( text.x, text.y, text.z, text.w * 0.5f ) );
 	RenderText( ImVec2( frame_bb.Max.x - CalcTextSize( percent ).x, total_bb.Min.y + style.FramePadding.y - 3 ), percent );
 	if ( overlay && *overlay )
 		RenderText( ImVec2( frame_bb.Min.x, total_bb.Min.y + style.FramePadding.y - 4.f ), overlay );
@@ -1947,8 +1968,13 @@ bool ImGui::BeginCombo( const char* label, const char* preview_value, ImGuiCombo
 	const float value_x2 = ImMax( frame_bb.Min.x, frame_bb.Max.x );
 	RenderNavHighlight( frame_bb, id );
 	if ( !( flags & ImGuiComboFlags_NoPreview ) ) {
-		window->DrawList->AddRectFilled( frame_bb.Min, ImVec2( value_x2, frame_bb.Max.y ), ImGui::GetColorU32( ImGuiCol_MenuFrame ),
-		                                 style.PopupRounding );
+		/* aventum combo box ( +0x2429b0 ): 24 -> 19 */
+		if ( g_menu_aventum )
+			RenderVerticalGradient( window->DrawList, frame_bb.Min, ImVec2( value_x2, frame_bb.Max.y ), IM_COL32( 24, 24, 24, 255 ),
+			                        IM_COL32( 19, 19, 19, 255 ) );
+		else
+			window->DrawList->AddRectFilled( frame_bb.Min, ImVec2( value_x2, frame_bb.Max.y ), ImGui::GetColorU32( ImGuiCol_MenuFrame ),
+			                                 style.PopupRounding );
 		window->DrawList->AddRect( frame_bb.Min, ImVec2( value_x2, frame_bb.Max.y ), ImGui::GetColorU32( ImGuiCol_MenuOutline ), style.FrameRounding );
 	}
 
@@ -3845,15 +3871,23 @@ bool ImGui::SliderScalar( const char* label, ImGuiDataType data_type, void* p_da
 		                            ( p_min == NULL || p_max == NULL || DataTypeCompare( data_type, p_min, p_max ) < 0 );
 
 		// keep bar + fill + label visible under the typing box
-		RenderFrame( frame_bb.Min, frame_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuFrame ), true, g.Style.FrameRounding );
+		if ( g_menu_aventum )
+			RenderVerticalGradient( window->DrawList, frame_bb.Min, frame_bb.Max, IM_COL32( 51, 51, 51, 255 ), IM_COL32( 23, 23, 23, 255 ) );
+		else
+			RenderFrame( frame_bb.Min, frame_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuFrame ), true, g.Style.FrameRounding );
 		window->DrawList->AddRect( frame_bb.Min, frame_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuOutline ), g.Style.FrameRounding );
 
 		const ImColor accent_fill                       = ImGui::GetColorU32( ImGuiCol_::ImGuiCol_Accent );
 		decltype( old_value )::iterator last_fill_width = old_value.find( id );
-		if ( last_fill_width != old_value.end( ) && last_fill_width->second > 0.f )
-			window->DrawList->AddRectFilled( frame_bb.Min, ImVec2( frame_bb.Min.x + last_fill_width->second, frame_bb.Max.y ),
-			                                 ImColor( accent_fill.Value.x, accent_fill.Value.y, accent_fill.Value.z, 1.f ),
-			                                 last_fill_width->second > 1.f ? g.Style.FrameRounding : 0.f );
+		if ( last_fill_width != old_value.end( ) && last_fill_width->second > 0.f ) {
+			const ImVec2 fill_max( frame_bb.Min.x + last_fill_width->second, frame_bb.Max.y );
+			if ( g_menu_aventum )
+				RenderVerticalGradient( window->DrawList, frame_bb.Min, fill_max, ImColor( accent_fill.Value.x, accent_fill.Value.y, accent_fill.Value.z, 1.f ),
+				                        IM_COL32( 23, 23, 23, 255 ) );
+			else
+				window->DrawList->AddRectFilled( frame_bb.Min, fill_max, ImColor( accent_fill.Value.x, accent_fill.Value.y, accent_fill.Value.z, 1.f ),
+				                                 last_fill_width->second > 1.f ? g.Style.FrameRounding : 0.f );
+		}
 
 		if ( label_size.x > 0.0f )
 			RenderText( ImVec2( frame_bb.Min.x, total_bb.Min.y + style.FramePadding.y - 4.f ), label );
@@ -3882,7 +3916,11 @@ bool ImGui::SliderScalar( const char* label, ImGuiDataType data_type, void* p_da
 		return text_changed;
 	}
 
-	RenderFrame( frame_bb.Min, frame_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuFrame ), true, g.Style.FrameRounding );
+	/* aventum slider ( +0x241e20 ): track 51 -> 23, fill accent -> 23, value + label 149 */
+	if ( g_menu_aventum )
+		RenderVerticalGradient( window->DrawList, frame_bb.Min, frame_bb.Max, IM_COL32( 51, 51, 51, 255 ), IM_COL32( 23, 23, 23, 255 ) );
+	else
+		RenderFrame( frame_bb.Min, frame_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuFrame ), true, g.Style.FrameRounding );
 
 	window->DrawList->AddRect( frame_bb.Min, frame_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuOutline ), g.Style.FrameRounding );
 
@@ -3920,10 +3958,15 @@ bool ImGui::SliderScalar( const char* label, ImGuiDataType data_type, void* p_da
 	}
 
 	// Render grab
-	if ( grab_bb.Max.x > grab_bb.Min.x )
-		window->DrawList->AddRectFilled( frame_bb.Min, ImVec2( frame_bb.Min.x + old_value_data->second, frame_bb.Max.y ),
-		                                 ImColor( accent_color.Value.x, accent_color.Value.y, accent_color.Value.z, 1.f ),
-		                                 old_value_data->second > 1.f ? g.Style.FrameRounding : 0.f );
+	if ( grab_bb.Max.x > grab_bb.Min.x ) {
+		if ( g_menu_aventum )
+			RenderVerticalGradient( window->DrawList, frame_bb.Min, ImVec2( frame_bb.Min.x + old_value_data->second, frame_bb.Max.y ),
+			                        ImColor( accent_color.Value.x, accent_color.Value.y, accent_color.Value.z, 1.f ), IM_COL32( 23, 23, 23, 255 ) );
+		else
+			window->DrawList->AddRectFilled( frame_bb.Min, ImVec2( frame_bb.Min.x + old_value_data->second, frame_bb.Max.y ),
+			                                 ImColor( accent_color.Value.x, accent_color.Value.y, accent_color.Value.z, 1.f ),
+			                                 old_value_data->second > 1.f ? g.Style.FrameRounding : 0.f );
+	}
 
 	char value_buf[ 64 ]      = { };
 	const char* value_buf_end = value_buf + DataTypeFormatString( value_buf, IM_ARRAYSIZE( value_buf ), data_type, p_data, format );
@@ -3935,8 +3978,9 @@ bool ImGui::SliderScalar( const char* label, ImGuiDataType data_type, void* p_da
 
 	const ImColor text_color = GetColorU32( ImGuiCol_Text );
 
-	PushStyleColor( ImGuiCol_Text,
-	                ImVec4( text_color.Value.x, text_color.Value.y, text_color.Value.z, text_color.Value.w * text_animation.AnimationData->second ) );
+	PushStyleColor( ImGuiCol_Text, g_menu_aventum ? GetStyleColorVec4( ImGuiCol_TextDisabled )
+	                                              : ImVec4( text_color.Value.x, text_color.Value.y, text_color.Value.z,
+	                                                        text_color.Value.w * text_animation.AnimationData->second ) );
 	RenderText( ImVec2( frame_bb.Max.x - CalcTextSize( value_buf ).x, total_bb.Min.y + style.FramePadding.y - 3 ), value_buf, value_buf_end );
 
 	if ( label_size.x > 0.0f )
@@ -5639,7 +5683,11 @@ bool ImGui::InputTextEx( const char* label, const char* hint, char* buf, int buf
 	// Render frame
 	if ( !is_multiline ) {
 		RenderNavHighlight( frame_bb, id );
-		RenderFrame( frame_bb.Min, frame_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuFrame ), true, style.PopupRounding );
+		/* aventum text input ( +0x246ed0 ): 24 -> 19 */
+		if ( g_menu_aventum )
+			RenderVerticalGradient( window->DrawList, frame_bb.Min, frame_bb.Max, IM_COL32( 24, 24, 24, 255 ), IM_COL32( 19, 19, 19, 255 ) );
+		else
+			RenderFrame( frame_bb.Min, frame_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuFrame ), true, style.PopupRounding );
 		window->DrawList->AddRect( frame_bb.Min, frame_bb.Max, ImGui::GetColorU32( ImGuiCol_MenuOutline ), g.Style.FrameRounding );
 	}
 
@@ -6218,7 +6266,10 @@ static bool picker_text_box( const char* label, char* buf, int buf_size, float w
 		return false;
 
 	window->DrawList->AddText( ImVec2( pos.x, pos.y + text_off.y ), GetColorU32( ImGuiCol_TextDisabled ), name );
-	RenderFrame( bb.Min, bb.Max, GetColorU32( ImGuiCol_MenuFrame ), true, style.FrameRounding );
+	if ( g_menu_aventum )
+		RenderVerticalGradient( window->DrawList, bb.Min, bb.Max, IM_COL32( 24, 24, 24, 255 ), IM_COL32( 19, 19, 19, 255 ) );
+	else
+		RenderFrame( bb.Min, bb.Max, GetColorU32( ImGuiCol_MenuFrame ), true, style.FrameRounding );
 	window->DrawList->AddRect( bb.Min, bb.Max, GetColorU32( ImGuiCol_MenuOutline ), style.FrameRounding );
 
 	bool active = TempInputIsActive( id );

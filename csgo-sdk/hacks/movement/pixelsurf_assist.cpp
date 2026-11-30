@@ -254,14 +254,8 @@ void n_movement::impl_t::pixelsurf_assist( c_user_cmd* cmd )
 		c.lowest    = cands[ 0 ].pos.m_z;
 		for ( int i = 1; i < cand_count; ++i )
 			c.lowest = std::min( c.lowest, static_cast< double >( cands[ i ].pos.m_z ) );
-		if ( const c_vector v0 = g_ctx.m_local->get_velocity( ); GET_VARIABLE( g_variables.m_pixel_surf_fix, bool ) && v0.length_2d( ) >= 285.91f ) {
-			const float razn = ( v0.length_2d( ) + 2.f - 285.91f ) / 12.f * n_tick::rate( );
-			c_vector back    = v0 * -1.f;
-			back.m_z         = 0.f;
-			const float rot  = deg2rad( back.to_angle2( ).m_y - live_view.m_y );
-			c.fwd0           = std::cos( rot ) * razn;
-			c.side0          = -std::sin( rot ) * razn;
-		}
+		if ( GET_VARIABLE( g_variables.m_pixel_surf_fix, bool ) )
+			this->pixel_surf_brake( g_ctx.m_local->get_velocity( ), live_view.m_y, c.fwd0, c.side0 );
 		n_tick::c_sim_budget budget;
 		budget.start( 0.45f, 0.f, n_tick::search_psa );
 		c.budget   = &budget;

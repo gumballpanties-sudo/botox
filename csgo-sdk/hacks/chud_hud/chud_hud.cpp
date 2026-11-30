@@ -7,11 +7,14 @@
 #include "../menu/menu.h"
 #include "../misc/scaleform/scaleform.h"
 #include "../misc/scaleform/image_cache.h"
+#include "../misc/hud_font/hud_font.h"
 #include "../misc/misc.h"
+#include "../../globals/fonts/fonts.h"
 
 extern bool point_menu_is_opened( );
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -97,9 +100,11 @@ namespace
 		return font_name( GET_VARIABLE( g_variables.m_chud_hud_font, int ) );
 	}
 
+	std::string g_live_css{ }; /* css family for the picked font, set by live_register_font( ) */
+
 	std::string active_font( )
 	{
-		return "\"" + escape_js( active_font_raw( ) ) + "\"";
+		return "\"" + escape_js( g_live_css.empty( ) ? active_font_raw( ) : g_live_css ) + "\"";
 	}
 
 	std::string font_nudge( )
@@ -259,6 +264,44 @@ namespace
 		}
 
 		return result;
+	}
+
+	/* live font, no fonts.conf / restart: files -> panorama's fontconfig app set via g_hud_font's queue. the text thread
+	   runs the add + pango cache clear before the next layout, i.e. the install( ) right after this.
+	   var = file display name ( menu list, same as default hud ) -> that file, css = family fontconfig read from it.
+	   anything else ( typed / old config family ) -> every registry file of that family, css = the name */
+	std::string g_live_name{ };
+	std::atomic< bool > g_live_reapply{ false }; /* menu "apply again" */
+
+	void live_register_font( )
+	{
+		const std::string family = active_font_raw( );
+		if ( family == g_live_name && !g_live_reapply.exchange( false ) )
+			return;
+		g_live_name = family;
+		g_live_css  = family;
+
+		for ( const auto& file : g_fonts.m_font_files )
+			if ( _stricmp( file.m_display_name.c_str( ), family.c_str( ) ) == 0 ) {
+				const std::string got = g_hud_font.add_font_file( file.m_full_path );
+				if ( !got.empty( ) )
+					g_live_css = got;
+				return;
+			}
+
+		char windir[ MAX_PATH ]{ }, user[ MAX_PATH ]{ };
+		ExpandEnvironmentStringsA( "%WINDIR%\\Fonts\\", windir, MAX_PATH );
+		ExpandEnvironmentStringsA( "%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts\\", user, MAX_PATH );
+
+		for ( const auto& file : font_files_for_family( family ) ) {
+			for ( const char* dir : { windir, user } ) {
+				const std::string path = std::string( dir ) + file;
+				if ( GetFileAttributesA( path.c_str( ) ) == INVALID_FILE_ATTRIBUTES )
+					continue;
+				g_hud_font.add_font_file( path );
+				break;
+			}
+		}
 	}
 
 	constexpr int weapon_slot_grenade = 3;
@@ -619,6 +662,12 @@ const std::vector< std::string >& n_chud::impl_t::system_fonts( )
 	m_system_fonts.insert( m_system_fonts.end( ), families.begin( ), families.end( ) );
 
 	return m_system_fonts;
+}
+
+void n_chud::impl_t::reapply_font( )
+{
+	g_live_reapply        = true;
+	m_should_force_update = true;
 }
 
 // undo button: a bad fonts.conf crashes the whole game
@@ -1601,6 +1650,7 @@ void n_chud::impl_t::on_createmove( )
 	}
 
 	if ( !m_inited ) {
+		live_register_font( );
 		install( );
 		m_old_colors = color_key( );
 		push_colors( );

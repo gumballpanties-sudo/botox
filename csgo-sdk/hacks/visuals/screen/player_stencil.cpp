@@ -20,6 +20,12 @@ static constexpr float k_max_glow_radius = 30.f;
 
 static constexpr float k_engine_glow_radius = 15.f;
 
+/* msaa composite of the player pass: stencil tests that pass off the body, disjoint, together all the player fills leave out
+   ( 0 / 0x80, above 128, the model band ) */
+static constexpr n_player_stencil::fill_t k_player_outside[ ] = { { D3DCMP_EQUAL, 0, 0, false, 0x7f },
+	                                                              { D3DCMP_LESS, 128, 0, false },
+	                                                              { D3DCMP_EQUAL, n_player_stencil::k_model_band_ref, 0, false, 0xf8 } };
+
 static const char k_fill_shader[] = "float4 main():COLOR0{return 1;}";
 
 /* mask r g b = class 1 2 3 ( players: visible, hidden, unused / viewmodel: weapon, gloves, sleeves ). class = strongest channel,
@@ -1052,22 +1058,51 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 			draw_rect( 0.f, 0.f, width, height );
 		}
 
+		/* msaa: one colour a pixel x ( 1 - resolved cover ) leaves edge pixels short of glow and dims their body samples = a gap
+		   round the player. player pass ( m_track_live, refs still in the stencil ): test them per sample instead, mask zeroed
+		   so cover reads 0 */
+		const bool per_sample = this->m_msaa_surface && settings.m_track_live;
+
+		if ( per_sample ) {
+			device->SetRenderTarget( 0, this->m_mask_surface );
+			device->Clear( 0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB( 0, 0, 0, 0 ), 1.f, 0 );
+		}
+
 		device->SetRenderTarget( 0, target );
 		device->SetRenderState( D3DRS_ALPHABLENDENABLE, TRUE );
 		device->SetRenderState( D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE );
+
+		if ( per_sample ) {
+			device->SetDepthStencilSurface( depth_stencil );
+			device->SetRenderState( D3DRS_STENCILENABLE, TRUE );
+		}
+
+		const auto composite = [ & ] {
+			if ( !per_sample ) {
+				draw_rect( view_left, view_top, view_right, view_bottom );
+				return;
+			}
+
+			for ( const auto& test : k_player_outside ) {
+				device->SetRenderState( D3DRS_STENCILFUNC, test.m_func );
+				device->SetRenderState( D3DRS_STENCILREF, test.m_ref );
+				device->SetRenderState( D3DRS_STENCILMASK, test.m_mask );
+				draw_rect( view_left, view_top, view_right, view_bottom );
+			}
+		};
 
 		if ( settings.m_glow ) {
 			device->SetRenderState( D3DRS_SRCBLEND, D3DBLEND_ONE );
 			device->SetPixelShader( this->m_glow_shader );
 			device->SetTexture( 0, this->m_blur_texture );
-			draw_rect( view_left, view_top, view_right, view_bottom );
+			composite( );
 			device->SetRenderState( D3DRS_SRCBLEND, D3DBLEND_SRCALPHA );
 		}
 
 		if ( settings.m_outline ) {
 			device->SetPixelShader( this->m_columns_shader );
 			device->SetTexture( 0, this->m_distance_texture );
-			draw_rect( view_left, view_top, view_right, view_bottom );
+			composite( );
 		}
 	}
 

@@ -5,12 +5,12 @@
 #include "../../dependencies/imgui/imgui.h"
 #include "../../dependencies/imgui/imgui_internal.h"
 
-/* soul death particle shapes ( kill_effects k_kfx_ps kind 4..10 ), shared with detection particles. index = combo, 0 = circle.
+/* soul death particle shapes ( kill_effects k_kfx_ps kind 4..12 ), shared with detection particles. index = combo, 0 = circle.
    outline( ) = same shapes as the shader sdf, checked by tools/soul_shape_check.py */
 namespace n_particle_shape
 {
-	inline constexpr const char* k_names = "circle\0" "4 star\0" "5 star\0" "triangle\0" "square\0" "cross\0" "butterfly\0" "snowflake\0";
-	inline constexpr int k_last          = 7;
+	inline constexpr const char* k_names = "circle\0" "4 star\0" "5 star\0" "triangle\0" "square\0" "cross\0" "butterfly\0" "snowflake\0" "heart\0" "flower\0";
+	inline constexpr int k_last          = 9;
 	inline constexpr float k_scale       = 1.6f; // shape tip radius per circle radius
 	inline constexpr int k_max_points    = 66;
 
@@ -25,6 +25,25 @@ namespace n_particle_shape
 	// == k_kfx_ps k_snow[ 2.. ]: top arm right half, tip corner -> branch root -> branch tips -> branch root -> 30 deg bisector
 	inline constexpr float k_snow[ 6 ][ 2 ] = {
 		{ 0.0993f, 0.9931f }, { 0.0936f, 0.7641f }, { 0.3016f, 0.9275f }, { 0.3936f, 0.8104f }, { 0.0887f, 0.5708f }, { 0.0779f, 0.1348f } };
+
+	// == k_kfx_ps k_heart: right half, bottom tip -> top notch
+	inline constexpr float k_heart[ 15 ][ 2 ] = {
+		{ 0.0000f, -0.9980f }, { 0.1370f, -0.8733f }, { 0.4078f, -0.6248f }, { 0.6314f, -0.4019f }, { 0.8004f, -0.1943f }, { 0.9073f, 0.0082f },
+		{ 0.9446f, 0.2158f }, { 0.9185f, 0.3820f }, { 0.8455f, 0.5248f }, { 0.7336f, 0.6366f }, { 0.5908f, 0.7094f }, { 0.4251f, 0.7354f },
+		{ 0.2647f, 0.7111f }, { 0.1194f, 0.6432f }, { 0.0000f, 0.5389f } };
+
+	// == k_kfx_ps k_flower: right half, bottom notch -> petals -> top petal tip. origin = hole center
+	inline constexpr float k_flower[ 24 ][ 2 ] = {
+		{ 0.0000f, -0.6081f }, { 0.0774f, -0.7493f }, { 0.2033f, -0.8443f }, { 0.3603f, -0.8799f }, { 0.5180f, -0.8471f }, { 0.6456f, -0.7544f },
+		{ 0.7256f, -0.6146f }, { 0.7402f, -0.4542f }, { 0.6888f, -0.3051f }, { 0.5784f, -0.1879f }, { 0.7366f, -0.1580f }, { 0.8658f, -0.0676f },
+		{ 0.9482f, 0.0708f }, { 0.9658f, 0.2308f }, { 0.9171f, 0.3808f }, { 0.8088f, 0.5000f }, { 0.6608f, 0.5636f }, { 0.5031f, 0.5607f },
+		{ 0.3575f, 0.4919f }, { 0.3779f, 0.6517f }, { 0.3319f, 0.8025f }, { 0.2257f, 0.9236f }, { 0.1175f, 0.9795f }, { 0.0000f, 0.9981f } };
+
+	// round hole at 0, 0 ( unit radius, 0 = none ): fill_screen draws a ring instead of the center fan
+	inline float hole( const int shape )
+	{
+		return shape == 9 ? 0.2495f : 0.f;
+	}
 
 	/* points off the center fan: snowflake branch tips ( 11 per arm, L4 L3 / R3 R4 ). a run of them fans from the point
 	   before it ( a convex branch quad ), so the flake fills though it is not star shaped from 0, 0 */
@@ -75,18 +94,24 @@ namespace n_particle_shape
 				for ( int i = 0; i <= 5; ++i )
 					rot( k_snow[ i ][ 0 ], k_snow[ i ][ 1 ] );
 			}
+		} else if ( shape == 8 ) {
+			for ( int i = 14; i >= 0; --i )
+				put( k_heart[ i ][ 0 ], k_heart[ i ][ 1 ] );
+			for ( int i = 1; i <= 13; ++i )
+				put( -k_heart[ i ][ 0 ], k_heart[ i ][ 1 ] );
+		} else if ( shape == 9 ) {
+			for ( int i = 23; i >= 0; --i )
+				put( k_flower[ i ][ 0 ], k_flower[ i ][ 1 ] );
+			for ( int i = 1; i <= 22; ++i )
+				put( -k_flower[ i ][ 0 ], k_flower[ i ][ 1 ] );
 		}
 		return n;
 	}
 
-	/* imgui AddConvexPolyFilled fringe over screen points, fanned from center ( stars / cross / butterfly are concave,
-	   star shaped from center ), ear( shape ) points fanned from the point before their run.
-	   any winding: the area sign turns the fringe outward ( a 3d plane seen from behind flips it ) */
-	inline void fill_screen( ImDrawList* dl, const ImVec2& center, const ImVec2* pts, const int n, const ImU32 col, const int shape = 0 )
+	/* per point outward miter ( edge normals averaged, length 1 / cos keeps the fringe width at corners, capped 10x ).
+	   any winding: the area sign turns it outward ( a 3d plane seen from behind flips it ) */
+	inline void miters( const ImVec2* pts, const int n, ImVec2* out )
 	{
-		if ( n < 3 || n > k_max_points )
-			return;
-
 		float area = 0.f;
 		for ( int i = 0; i < n; ++i )
 			area += pts[ i ].x * pts[ ( i + 1 ) % n ].y - pts[ ( i + 1 ) % n ].x * pts[ i ].y;
@@ -99,6 +124,80 @@ namespace n_particle_shape
 			const float len = std::sqrt( ( b.x - a.x ) * ( b.x - a.x ) + ( b.y - a.y ) * ( b.y - a.y ) );
 			nrm[ i ]        = len > 0.f ? ImVec2( side * ( b.y - a.y ) / len, side * ( a.x - b.x ) / len ) : ImVec2( 0.f, 0.f );
 		}
+		for ( int i0 = n - 1, i1 = 0; i1 < n; i0 = i1++ ) {
+			float mx = ( nrm[ i0 ].x + nrm[ i1 ].x ) * 0.5f, my = ( nrm[ i0 ].y + nrm[ i1 ].y ) * 0.5f;
+			if ( const float d2 = mx * mx + my * my; d2 > 1e-6f ) {
+				const float inv = ( std::min )( 1.f / d2, 100.f );
+				mx *= inv;
+				my *= inv;
+			}
+			out[ i1 ] = ImVec2( mx, my );
+		}
+	}
+
+	/* hole( shape ) > 0: ring between the outline and the hole, both with fringe. outline star shaped from center, hole point i =
+	   screen lerp center -> point i by rh / |unit i| ( exact in 2d; on a 3d plane perspective bends the hole a hair ).
+	   verts 2i / 2i + 1 = outline point i ( like the fan ), 2n + 2i / 2n + 2i + 1 = hole point i, no center vertex */
+	inline void fill_ring( ImDrawList* dl, const ImVec2& center, const ImVec2* pts, const int n, const ImU32 col, const int shape, const float rh )
+	{
+		float unit[ k_max_points ][ 2 ];
+		if ( outline( shape, unit ) != n )
+			return;
+
+		ImVec2 in[ k_max_points ], mo[ k_max_points ], mi[ k_max_points ];
+		for ( int i = 0; i < n; ++i ) {
+			const float t = rh / std::sqrt( unit[ i ][ 0 ] * unit[ i ][ 0 ] + unit[ i ][ 1 ] * unit[ i ][ 1 ] );
+			in[ i ]       = ImVec2( center.x + ( pts[ i ].x - center.x ) * t, center.y + ( pts[ i ].y - center.y ) * t );
+		}
+		miters( pts, n, mo );
+		miters( in, n, mi );
+
+		const ImVec2 uv   = dl->_Data->TexUvWhitePixel;
+		const float half  = dl->_FringeScale * 0.5f;
+		const ImU32 clear = col & ~IM_COL32_A_MASK;
+		dl->PrimReserve( n * 18, n * 4 );
+		const unsigned int base = dl->_VtxCurrentIdx;
+		const unsigned int ring = base + static_cast< unsigned int >( n ) * 2u;
+		for ( int i = 0; i < n; ++i ) {
+			dl->PrimWriteVtx( ImVec2( pts[ i ].x - mo[ i ].x * half, pts[ i ].y - mo[ i ].y * half ), uv, col );
+			dl->PrimWriteVtx( ImVec2( pts[ i ].x + mo[ i ].x * half, pts[ i ].y + mo[ i ].y * half ), uv, clear );
+		}
+		// hole fringe fades toward the center ( the hole polygon's outward miter points into the body )
+		for ( int i = 0; i < n; ++i ) {
+			dl->PrimWriteVtx( ImVec2( in[ i ].x + mi[ i ].x * half, in[ i ].y + mi[ i ].y * half ), uv, col );
+			dl->PrimWriteVtx( ImVec2( in[ i ].x - mi[ i ].x * half, in[ i ].y - mi[ i ].y * half ), uv, clear );
+		}
+		const auto tri = [ & ]( const unsigned int a, const unsigned int b, const unsigned int c ) {
+			dl->PrimWriteIdx( static_cast< ImDrawIdx >( a ) );
+			dl->PrimWriteIdx( static_cast< ImDrawIdx >( b ) );
+			dl->PrimWriteIdx( static_cast< ImDrawIdx >( c ) );
+		};
+		for ( int i0 = n - 1, i1 = 0; i1 < n; i0 = i1++ ) {
+			const unsigned int o0 = base + static_cast< unsigned int >( i0 ) * 2u, o1 = base + static_cast< unsigned int >( i1 ) * 2u;
+			const unsigned int h0 = ring + static_cast< unsigned int >( i0 ) * 2u, h1 = ring + static_cast< unsigned int >( i1 ) * 2u;
+			tri( o0, o1, h1 );
+			tri( h1, h0, o0 );
+			tri( o1, o0, o0 + 1u );
+			tri( o0 + 1u, o1 + 1u, o1 );
+			tri( h1, h0, h0 + 1u );
+			tri( h0 + 1u, h1 + 1u, h1 );
+		}
+	}
+
+	/* imgui AddConvexPolyFilled fringe over screen points, fanned from center ( stars / cross / butterfly are concave,
+	   star shaped from center ), ear( shape ) points fanned from the point before their run, hole( shape ) = ring.
+	   any winding: the area sign turns the fringe outward ( a 3d plane seen from behind flips it ) */
+	inline void fill_screen( ImDrawList* dl, const ImVec2& center, const ImVec2* pts, const int n, const ImU32 col, const int shape = 0 )
+	{
+		if ( n < 3 || n > k_max_points )
+			return;
+		if ( const float rh = hole( shape ); rh > 0.f ) {
+			fill_ring( dl, center, pts, n, col, shape, rh );
+			return;
+		}
+
+		ImVec2 m[ k_max_points ];
+		miters( pts, n, m );
 
 		const ImVec2 uv   = dl->_Data->TexUvWhitePixel;
 		const float half  = dl->_FringeScale * 0.5f;
@@ -109,14 +208,8 @@ namespace n_particle_shape
 		// one fill triangle per edge either way: an ear edge's ( hub, in0, in1 ) + a fan edge's ( mid, hub, in1 ) = ears + fans = n
 		unsigned int hub = base + static_cast< unsigned int >( n - 1 ) * 2u;
 		for ( int i0 = n - 1, i1 = 0; i1 < n; i0 = i1++ ) {
-			float mx = ( nrm[ i0 ].x + nrm[ i1 ].x ) * 0.5f, my = ( nrm[ i0 ].y + nrm[ i1 ].y ) * 0.5f;
-			if ( const float d2 = mx * mx + my * my; d2 > 1e-6f ) {
-				const float inv = ( std::min )( 1.f / d2, 100.f );
-				mx *= inv;
-				my *= inv;
-			}
-			dl->PrimWriteVtx( ImVec2( pts[ i1 ].x - mx * half, pts[ i1 ].y - my * half ), uv, col );
-			dl->PrimWriteVtx( ImVec2( pts[ i1 ].x + mx * half, pts[ i1 ].y + my * half ), uv, clear );
+			dl->PrimWriteVtx( ImVec2( pts[ i1 ].x - m[ i1 ].x * half, pts[ i1 ].y - m[ i1 ].y * half ), uv, col );
+			dl->PrimWriteVtx( ImVec2( pts[ i1 ].x + m[ i1 ].x * half, pts[ i1 ].y + m[ i1 ].y * half ), uv, clear );
 
 			const unsigned int in0 = base + static_cast< unsigned int >( i0 ) * 2u, in1 = base + static_cast< unsigned int >( i1 ) * 2u;
 			const auto tri = [ & ]( const unsigned int a, const unsigned int b, const unsigned int c ) {

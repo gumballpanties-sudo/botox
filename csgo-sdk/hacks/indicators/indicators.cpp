@@ -8,6 +8,7 @@
 #include <memory>
 #include <random>
 #include "migoo.h"
+#include "shot_stamina_core.h"
 #include "../../game/sdk/includes/includes.h"
 #include "../../globals/includes/includes.h"
 #include "../movement/edgebug.h"
@@ -47,6 +48,9 @@ void n_indicators::impl_t::on_paint_traverse( )
 
 	if ( GET_VARIABLE( g_variables.m_units_indicator, bool ) )
 		this->units( );
+
+	if ( GET_VARIABLE( g_variables.m_shot_stamina_indicator, bool ) )
+		this->shot_stamina( );
 
 	if ( GET_VARIABLE( g_variables.m_key_indicators_enable, bool ) )
 		this->keybind_indicators( );
@@ -2628,7 +2632,7 @@ struct speed_pair_state_t {
 	speed_kamibebra_t m_kamibebra;
 };
 
-static speed_pair_state_t s_velocity_pair, s_stamina_pair;
+static speed_pair_state_t s_velocity_pair, s_stamina_pair, s_units_pair;
 
 static void kami_touch( speed_kami_t& k )
 {
@@ -2673,6 +2677,9 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 	const float dt = ImGui::GetIO( ).DeltaTime;
 	const float W  = g_ctx.m_width;
 
+	/* empty main = pre is the only label ( units ), lay it out stacked at y */
+	const bool solo = main_text.empty( );
+
 	if ( style != indicator_style_smooth )
 		st.m_smooth = { };
 	const bool mito = style == indicator_style_mitosis || style == indicator_style_squash;
@@ -2714,7 +2721,7 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 
 		const bool stacked     = opts.m_pre_layout == pre_layout_above || opts.m_pre_layout == pre_layout_below;
 		const float spacing    = 5.f * s;
-		const ImVec2 main_size = font->CalcTextSizeA( fs, FLT_MAX, 0.f, main_text.c_str( ) );
+		const ImVec2 main_size = solo ? ImVec2( 0.f, 0.f ) : font->CalcTextSizeA( fs, FLT_MAX, 0.f, main_text.c_str( ) );
 		const ImVec2 pre_size  = k.m_has_pre ? pfont->CalcTextSizeA( pfs, FLT_MAX, 0.f, k.m_pre.c_str( ) ) : ImVec2( 0.f, 0.f );
 
 		const float target_x = k.m_has_pre && !k.m_pre_removing && !stacked ? ( W - ( main_size.x + std::round( spacing ) + pre_size.x ) ) * 0.5f
@@ -2727,7 +2734,8 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 		k.m_x             = rido_lerp( k.m_x, target_x, center ? k_smooth_center : 8.5f, dt );
 
 		const ImVec4 main_color = color.Value;
-		kamibebra_shadowed( font, fs, s, k.m_x + 0.2f * s, y, main_text, main_color, shadow, shadow_alpha );
+		if ( !solo )
+			kamibebra_shadowed( font, fs, s, k.m_x + 0.2f * s, y, main_text, main_color, shadow, shadow_alpha );
 
 		if ( k.m_has_pre ) {
 			k.m_pre_opacity = rido_lerp( k.m_pre_opacity, k.m_pre_removing ? 0.f : 1.f, center ? k_smooth_center : 16.f * ( k.m_pre_removing ? 1.6f : 1.f ), dt );
@@ -2751,7 +2759,7 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 			}
 
 			/* auto = fade in place; center = out from behind the number, back in; a side = slide in from there, back out the same way */
-			const ImVec2 mid_off( std::round( ( W - pre_size.x ) * 0.5f ) - k.m_pre_x, stacked ? std::round( y + ( main_size.y - pre_size.y ) * 0.5f ) - pre_y : 0.f );
+			const ImVec2 mid_off( std::round( ( W - pre_size.x ) * 0.5f ) - k.m_pre_x, stacked && !solo ? std::round( y + ( main_size.y - pre_size.y ) * 0.5f ) - pre_y : 0.f );
 			if ( k.m_pre_fresh ) {
 				k.m_pre_fresh = false;
 				k.m_pre_slide = center ? mid_off : ImVec2( 0.f, 0.f );
@@ -2784,7 +2792,7 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 
 	const bool stacked        = opts.m_pre_layout == pre_layout_above || opts.m_pre_layout == pre_layout_below;
 	const std::string pre_text = stacked ? pre_value : " " + pre_value;
-	const ImVec2 main_size     = font->CalcTextSizeA( fs, FLT_MAX, 0.f, main_text.c_str( ) );
+	const ImVec2 main_size     = solo ? ImVec2( 0.f, 0.f ) : font->CalcTextSizeA( fs, FLT_MAX, 0.f, main_text.c_str( ) );
 	const ImVec2 pre_size      = pfont->CalcTextSizeA( pfs, FLT_MAX, 0.f, pre_text.c_str( ) );
 
 	float pre_y = opts.m_pre_layout == pre_layout_above ? y - pre_size.y : y + main_size.y;
@@ -2795,6 +2803,8 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 	const float pre_centre_x = std::round( ( W - pre_size.x ) * 0.5f );
 
 	const auto push = [ & ]( const bool pre, const c_vector_2d& position, const std::string& text, const ImColor& text_color, const float text_shadow_alpha ) {
+		if ( text.empty( ) )
+			return;
 		push_label( pre ? pfont : font, pre ? pfs : fs, position, text, text_color, shadow_u32( shadow.m_color, text_shadow_alpha ), shadow );
 	};
 
@@ -2826,7 +2836,7 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 
 		/* center: pre comes out from behind the number ( screen middle ), goes back in */
 		const bool center = opts.m_smooth_origin == smooth_origin_center;
-		const ImVec2 mid( pre_centre_x, stacked ? std::round( y + ( main_size.y - pre_size.y ) * 0.5f ) : pre_y );
+		const ImVec2 mid( pre_centre_x, stacked && !solo ? std::round( y + ( main_size.y - pre_size.y ) * 0.5f ) : pre_y );
 		const auto pre_dir = [ & ]( ) { return slide_dir( opts.m_smooth_origin, smooth_origin_right, opts.m_smooth_random ? p.m_angle : opts.m_smooth_angle ); };
 		slide_dir_t dir    = pre_dir( );
 		const float drop   = ( dir.m_side == smooth_origin_top ? -k_smooth_spawn_drop : k_smooth_spawn_drop ) * ( g_ctx.m_height > 0.f ? g_ctx.m_height / 1080.f : 1.f );
@@ -2927,7 +2937,8 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 		const bool pre_first = opts.m_pre_layout == pre_layout_above;
 		if ( pre_on && pre_first )
 			mito_add_ent( f, pre_value.c_str( ), col, shade_col, color.Value.x, color.Value.y, color.Value.z, st.m_show, st.m_slot, pfont, pfs, ring_col );
-		mito_add_ent( f, main_text.c_str( ), col, shade_col, color.Value.x, color.Value.y, color.Value.z, 1.f, 1.f, nullptr, 0.f, ring_col );
+		if ( !solo )
+			mito_add_ent( f, main_text.c_str( ), col, shade_col, color.Value.x, color.Value.y, color.Value.z, 1.f, 1.f, nullptr, 0.f, ring_col );
 		if ( pre_on && !pre_first )
 			mito_add_ent( f, pre_value.c_str( ), col, shade_col, color.Value.x, color.Value.y, color.Value.z, st.m_show, st.m_slot, pfont, pfs, ring_col );
 
@@ -2938,7 +2949,7 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 		} else {
 			for ( int i = 0; i < f.m_n; ++i ) {
 				mito_ent_t& e   = f.m_ents[ i ];
-				const bool pre = pre_on && i == ( pre_first ? 0 : 1 );
+				const bool pre = pre_on && i == ( pre_first || solo ? 0 : 1 );
 				const float ey = !pre ? y : pre_first ? y - e.m_size.y * e.m_anim : y + main_size.y * e.m_anim;
 				e.m_pos        = ImVec2( std::floor( ( W - e.m_size.x ) * 0.5f ), std::floor( ey ) );
 			}
@@ -2987,12 +2998,14 @@ static void speed_pair( speed_pair_state_t& st, const int style, const char* ani
 			const float age = real - g.m_born;
 			ease( g.m_x, k.m_x );
 			ease( g.m_pre_x, k.m_pre_x );
-			kami_ghost_draw( font, fs, g.m_main, c_vector_2d( std::round( g.m_x ) + 1.f, y + 1.f ), age, rise );
+			if ( !g.m_main.empty( ) )
+				kami_ghost_draw( font, fs, g.m_main, c_vector_2d( std::round( g.m_x ) + 1.f, y + 1.f ), age, rise );
 			if ( !g.m_pre.empty( ) )
 				kami_ghost_draw( pfont, pfs, g.m_pre, c_vector_2d( std::round( g.m_pre_x ) + 1.f, pre_y + 1.f ), age, rise );
 		}
 
-		push_label( font, fs, c_vector_2d( std::round( k.m_x ), y ), main_text, color, tint_at( shadow_alpha ), shadow );
+		if ( !solo )
+			push_label( font, fs, c_vector_2d( std::round( k.m_x ), y ), main_text, color, tint_at( shadow_alpha ), shadow );
 		if ( pre_on )
 			push_label( pfont, pfs, c_vector_2d( std::round( k.m_pre_x ), pre_y ), pre_text,
 			            ImColor( color.Value.x, color.Value.y, color.Value.z, color.Value.w * k.m_pre_a ), tint_at( shadow_alpha * k.m_pre_a ), shadow );
@@ -3152,35 +3165,205 @@ void n_indicators::impl_t::stamina( const bool on_ground )
 	this->m_indicator_data.m_last_on_ground_stamina = on_ground;
 }
 
-/* grimv5 units indicator, last landed jump ( g_movement.units_track ). full alpha while the menu is open, for placing */
+/* grimv5 units indicator, last landed jump ( g_movement.units_track ). shown while the menu is open, for placing.
+   the label rides speed_pair's pre slot ( empty main ), so it comes and goes in the same styles as the speed pre */
 void n_indicators::impl_t::units( )
 {
-	const auto& d = g_movement.m_units_data;
-	float alpha   = 1.f;
-	if ( !g_menu.m_opened ) {
-		if ( d.m_time < 0.f )
-			return;
-		const float age = g_interfaces.m_global_vars_base->m_real_time - d.m_time;
-		alpha           = std::clamp( ( GET_VARIABLE( g_variables.m_units_indicator_stay, float ) + 0.5f - age ) / 0.5f, 0.f, 1.f );
-		if ( alpha <= 0.f )
-			return;
-	}
-
-	float fs        = 0.f;
-	ImFont* const f = g_render.indicator_font( GET_VARIABLE( g_variables.m_units_indicator_scale, float ), fs );
-	if ( !f )
-		return;
+	const auto& d   = g_movement.m_units_data;
+	const bool show = g_menu.m_opened ||
+	                  ( d.m_time >= 0.f && g_interfaces.m_global_vars_base->m_real_time - d.m_time < GET_VARIABLE( g_variables.m_units_indicator_stay, float ) );
 
 	const std::string text = GET_VARIABLE( g_variables.m_units_indicator_vertical, bool ) && std::fabs( d.m_vert ) >= 1.f
 	                             ? std::format( "{:.0f} Units ({:+.0f} Vert)", d.m_units, d.m_vert )
 	                             : std::format( "{:.0f} Units", d.m_units );
 
-	const c_color& c  = GET_VARIABLE( g_variables.m_units_indicator_color, c_color );
-	const float w     = f->CalcTextSizeA( fs, FLT_MAX, 0.f, text.c_str( ) ).x;
-	const c_vector_2d at( std::round( ( g_ctx.m_width - w ) * 0.5f ),
-	                      g_ctx.m_height - static_cast< float >( GET_VARIABLE( g_variables.m_units_indicator_padding, int ) ) );
-	push_label( f, fs, at, text, c.get_u32( alpha ), shadow_u32( c_color( 0.f, 0.f, 0.f, 1.f ), alpha * c.base< e_color_type::color_type_a >( ) ),
-	            shadow_opts_t{ GET_VARIABLE( g_variables.m_units_indicator_shadow, bool ), 0.f } );
+	/* new value or new show = the "take off" kamibebra / kamidere key on */
+	static std::string s_last_text;
+	static bool s_was_show = false;
+	const bool fresh       = show && ( !s_was_show || text != s_last_text );
+	s_was_show             = show;
+	if ( show )
+		s_last_text = text;
+
+	const c_color& c = GET_VARIABLE( g_variables.m_units_indicator_color, c_color );
+	speed_pair( s_units_pair, GET_VARIABLE( g_variables.m_units_indicator_style, int ), "units_label", std::string( ), s_last_text, ImColor( c.get_u32( ) ),
+	            1.f, g_ctx.m_height - static_cast< float >( GET_VARIABLE( g_variables.m_units_indicator_padding, int ) ), show,
+	            shadow_opts_of( GET_VARIABLE( g_variables.m_units_indicator_shadow, bool ), GET_VARIABLE( g_variables.m_units_indicator_shadow_blur, float ),
+	                            GET_VARIABLE( g_variables.m_units_indicator_shadow_color, c_color ), g_variables.m_units_indicator_outline,
+	                            g_variables.m_units_indicator_outline_color, g_variables.m_units_indicator_outline_px, g_variables.m_units_indicator_shadow_x,
+	                            g_variables.m_units_indicator_shadow_y ),
+	            GET_VARIABLE( g_variables.m_units_indicator_scale, float ),
+	            { pre_layout_below, 1.f, pre_align_bottom, fresh, false, GET_VARIABLE( g_variables.m_units_indicator_smooth_origin, int ),
+	              GET_VARIABLE( g_variables.m_units_indicator_smooth_angle, float ), GET_VARIABLE( g_variables.m_units_indicator_smooth_random_angle, bool ),
+	              GET_VARIABLE( g_variables.m_units_indicator_smooth_drive_by, bool ) } );
+}
+
+static_assert( n_shot_bar::k_default == indicator_style_default && n_shot_bar::k_static == indicator_style_static &&
+                   n_shot_bar::k_smooth == indicator_style_smooth && n_shot_bar::k_mitosis == indicator_style_mitosis &&
+                   n_shot_bar::k_kamidere == indicator_style_kamidere && n_shot_bar::k_squash == indicator_style_squash &&
+                   n_shot_bar::k_kamibebra == indicator_style_kamibebra,
+               "shot bar style ids = e_indicator_style" );
+static_assert( n_shot_bar::k_ghost_life == k_kami_ghost_life, "shot bar ghosts live as long as kami text ghosts" );
+
+/* captured by value into the render callback: render thread never reads game state */
+struct shot_bar_paint_t {
+	ImVec2 m_a = { }, m_b = { };
+	float m_fill = 1.f, m_round = 0.f;
+	ImU32 m_fg = 0u, m_bg = 0u, m_shadow = 0u, m_ring = 0u;
+	ImU32 m_fg2 = 0u; /* gradient end */
+	int m_grad  = n_shot_bar::k_grad_off;
+	ImVec2 m_off = { 1.f, 1.f };
+	float m_blur  = 0.f;
+	int m_ring_px = 0;
+	float m_bebra_a = 0.f; /* kamibebra own 2 layer drop shadow ( shadow option off ) */
+	ImVec2 m_ghost_a[ n_shot_bar::k_max_ghosts ] = { }, m_ghost_b[ n_shot_bar::k_max_ghosts ] = { };
+	ImU32 m_ghost_col[ n_shot_bar::k_max_ghosts ] = { };
+	int m_n_ghosts = 0;
+};
+
+static void shot_bar_paint( ImDrawList* dl, const shot_bar_paint_t& p )
+{
+	/* bar rect moved by ( dx, dy ), grown by e each side */
+	const auto rect = [ & ]( const float dx, const float dy, const float e, const ImU32 col, const float round ) {
+		dl->AddRectFilled( ImVec2( p.m_a.x + dx - e, p.m_a.y + dy - e ), ImVec2( p.m_b.x + dx + e, p.m_b.y + dy + e ), col, round );
+	};
+
+	for ( int i = 0; i < p.m_n_ghosts; ++i )
+		dl->AddRectFilled( p.m_ghost_a[ i ], p.m_ghost_b[ i ], p.m_ghost_col[ i ], p.m_round );
+
+	if ( p.m_bebra_a > 0.f ) {
+		rect( 1.f, 1.f, 0.f, IM_COL32( 0, 0, 0, static_cast< int >( p.m_bebra_a * 255.f ) ), p.m_round );
+		rect( 2.f, 2.f, 0.f, IM_COL32( 0, 0, 0, static_cast< int >( p.m_bebra_a * 0.25f * 255.f ) ), p.m_round );
+	}
+
+	if ( p.m_shadow & IM_COL32_A_MASK ) {
+		if ( p.m_blur <= 0.f )
+			rect( p.m_off.x, p.m_off.y, 0.f, p.m_shadow, p.m_round );
+		else {
+			/* ponytail: stacked grown rects, not a real gaussian like soft_text. swap to soft_picture if it looks banded */
+			const int n       = std::clamp( static_cast< int >( std::ceil( p.m_blur ) ), 1, 12 );
+			const float a     = static_cast< float >( ( p.m_shadow >> IM_COL32_A_SHIFT ) & 0xFFu ) / static_cast< float >( n );
+			const ImU32 layer = ( p.m_shadow & ~IM_COL32_A_MASK ) | ( static_cast< ImU32 >( std::max( a, 1.f ) ) << IM_COL32_A_SHIFT );
+			for ( int i = n; i >= 1; --i ) {
+				const float e = p.m_blur * static_cast< float >( i ) / static_cast< float >( n );
+				rect( p.m_off.x, p.m_off.y, e, layer, p.m_round + e );
+			}
+		}
+	}
+
+	if ( p.m_ring_px > 0 && ( p.m_ring & IM_COL32_A_MASK ) ) {
+		const float h = static_cast< float >( p.m_ring_px ) * 0.5f;
+		dl->AddRect( ImVec2( p.m_a.x - h, p.m_a.y - h ), ImVec2( p.m_b.x + h, p.m_b.y + h ), p.m_ring, p.m_round > 0.f ? p.m_round + h : 0.f, 0,
+		             static_cast< float >( p.m_ring_px ) );
+	}
+
+	dl->AddRectFilled( p.m_a, p.m_b, p.m_bg, p.m_round );
+
+	const float fill_x = std::round( p.m_a.x + ( p.m_b.x - p.m_a.x ) * p.m_fill );
+	if ( fill_x > p.m_a.x ) {
+		const bool grad = p.m_grad == n_shot_bar::k_grad_horizontal || p.m_grad == n_shot_bar::k_grad_vertical;
+		dl->PushClipRect( p.m_a, ImVec2( fill_x, p.m_b.y ), true );
+		const int v0 = dl->VtxBuffer.Size;
+		dl->AddRectFilled( p.m_a, p.m_b, grad ? IM_COL32_WHITE : p.m_fg, p.m_round );
+		dl->PopClipRect( );
+
+		/* recolor the white rounded rect's verts: gradient over the whole bar, aa fringe alpha kept */
+		if ( grad ) {
+			const bool horizontal = p.m_grad == n_shot_bar::k_grad_horizontal;
+			const float o         = horizontal ? p.m_a.x : p.m_a.y;
+			const float len       = std::max( horizontal ? p.m_b.x - p.m_a.x : p.m_b.y - p.m_a.y, 1.f );
+			for ( ImDrawVert* v = dl->VtxBuffer.Data + v0; v < dl->VtxBuffer.Data + dl->VtxBuffer.Size; ++v ) {
+				const ImU32 c       = n_shot_bar::lerp_rgba( p.m_fg, p.m_fg2, ( ( horizontal ? v->pos.x : v->pos.y ) - o ) / len );
+				const ImU32 a       = ( ( c >> IM_COL32_A_SHIFT ) & 0xFFu ) * ( ( v->col >> IM_COL32_A_SHIFT ) & 0xFFu ) / 255u;
+				v->col              = ( c & ~IM_COL32_A_MASK ) | ( a << IM_COL32_A_SHIFT );
+			}
+		}
+	}
+}
+
+/* m_flVelocityModifier after a hit ( 1 = full speed ). full bar = full speed again, shown only while slowed */
+void n_indicators::impl_t::shot_stamina( )
+{
+	static n_shot_bar::state_t s_bar;
+
+	const int style  = GET_VARIABLE( g_variables.m_shot_stamina_indicator_style, int );
+	const int origin = GET_VARIABLE( g_variables.m_shot_stamina_indicator_smooth_origin, int );
+	const float real = g_interfaces.m_global_vars_base->m_real_time;
+	n_shot_bar::step( s_bar, style, g_ctx.m_local->get_velocity_modifier( ), g_ctx.m_local->is_alive( ), real, ImGui::GetIO( ).DeltaTime,
+	                  origin == smooth_origin_center, GET_VARIABLE( g_variables.m_shot_stamina_indicator_smooth_drive_by, bool ) );
+	if ( !n_shot_bar::visible( s_bar ) )
+		return;
+
+	const float H      = g_ctx.m_height;
+	const float base_w = static_cast< float >( std::max( GET_VARIABLE( g_variables.m_shot_stamina_indicator_width, int ), 1 ) );
+	const float base_h = static_cast< float >( std::max( GET_VARIABLE( g_variables.m_shot_stamina_indicator_height, int ), 1 ) );
+	float w            = base_w * std::max( s_bar.m_grow, 0.f );
+	float h            = base_h;
+	if ( style == indicator_style_squash ) {
+		const float k = n_shot_bar::punch( s_bar.m_punch_age );
+		h *= 1.f + 0.8f * k;
+		w *= 1.f - 0.12f * k;
+	}
+
+	ImVec2 slide( 0.f, 0.f );
+	if ( style == indicator_style_smooth && s_bar.m_off != 0.f ) {
+		const slide_dir_t d = slide_dir( origin, smooth_origin_bottom, GET_VARIABLE( g_variables.m_shot_stamina_indicator_smooth_angle, float ) );
+		const float run     = d.m_axis_y ? k_smooth_spawn_drop * ( H > 0.f ? H / 1080.f : 1.f ) : base_w + k_smooth_spawn_drop;
+		slide               = ImVec2( d.m_ux * run * s_bar.m_off, d.m_uy * run * s_bar.m_off );
+	}
+
+	const float mid_y = H - static_cast< float >( GET_VARIABLE( g_variables.m_shot_stamina_indicator_padding, int ) ) + base_h * 0.5f;
+	shot_bar_paint_t p{ };
+	p.m_a    = ImVec2( std::round( g_ctx.m_width * 0.5f - w * 0.5f + slide.x ), std::round( mid_y - h * 0.5f + slide.y ) );
+	p.m_b    = ImVec2( p.m_a.x + std::round( w ), p.m_a.y + std::max( std::round( h ), 1.f ) );
+	p.m_fill = std::clamp( s_bar.m_fill, 0.f, 1.f );
+
+	const bool kami      = style == indicator_style_kamidere;
+	const bool kamibebra = style == indicator_style_kamibebra;
+	/* 0 = auto ( kamibebra pill, else square ), never past a pill */
+	const float half = std::floor( ( p.m_b.y - p.m_a.y ) * 0.5f );
+	const int round  = GET_VARIABLE( g_variables.m_shot_stamina_indicator_rounding, int );
+	p.m_round        = std::min( round > 0 ? static_cast< float >( round ) : kamibebra ? half : 0.f, half );
+
+	const float alpha        = std::clamp( s_bar.m_alpha, 0.f, 1.f );
+	const c_color& fg        = GET_VARIABLE( g_variables.m_shot_stamina_indicator_color, c_color );
+	const c_color& kami_tint = GET_VARIABLE( g_variables.m_indicator_kami_shadow_color, c_color );
+	p.m_grad                 = GET_VARIABLE( g_variables.m_shot_stamina_indicator_gradient, int );
+	p.m_fg                   = shadow_u32( fg, alpha );
+	p.m_fg2                  = shadow_u32( GET_VARIABLE( g_variables.m_shot_stamina_indicator_color2, c_color ), alpha );
+	if ( p.m_grad == n_shot_bar::k_grad_speed )
+		p.m_fg = n_shot_bar::lerp_rgba( p.m_fg, p.m_fg2, s_bar.m_fill );
+	p.m_bg                   = shadow_u32( GET_VARIABLE( g_variables.m_shot_stamina_indicator_bg_color, c_color ), alpha );
+
+	const shadow_opts_t shadow = shadow_opts_of(
+		GET_VARIABLE( g_variables.m_shot_stamina_indicator_shadow, bool ), GET_VARIABLE( g_variables.m_shot_stamina_indicator_shadow_blur, float ),
+		GET_VARIABLE( g_variables.m_shot_stamina_indicator_shadow_color, c_color ), g_variables.m_shot_stamina_indicator_outline,
+		g_variables.m_shot_stamina_indicator_outline_color, g_variables.m_shot_stamina_indicator_outline_px, g_variables.m_shot_stamina_indicator_shadow_x,
+		g_variables.m_shot_stamina_indicator_shadow_y );
+	if ( shadow.m_on ) {
+		p.m_shadow = shadow_u32( kami ? kami_tint : shadow.m_color, alpha );
+		p.m_off    = ImVec2( shadow.m_off_x, shadow.m_off_y );
+		p.m_blur   = shadow.m_blur;
+	} else if ( kamibebra )
+		p.m_bebra_a = ( 200.f / 255.f ) * fg.base< e_color_type::color_type_a >( ) * alpha;
+	if ( shadow.m_outline ) {
+		p.m_ring    = shadow_u32( shadow.m_outline_color, alpha );
+		p.m_ring_px = shadow.m_outline_px;
+	}
+
+	/* kamidere: the lost chunk ( bar as it was before the hit ) rises + fades in kami tint, like text ghosts */
+	const float bar_w = p.m_b.x - p.m_a.x;
+	for ( int i = 0; i < s_bar.m_n_ghosts; ++i ) {
+		const float t     = std::clamp( ( real - s_bar.m_ghosts[ i ].m_born ) / n_shot_bar::k_ghost_life, 0.f, 1.f );
+		const float rise  = std::round( 15.f * t );
+		p.m_ghost_a[ i ]  = ImVec2( p.m_a.x + 1.f, p.m_a.y + 1.f - rise );
+		p.m_ghost_b[ i ]  = ImVec2( p.m_a.x + 1.f + std::round( bar_w * s_bar.m_ghosts[ i ].m_fill ), p.m_b.y + 1.f - rise );
+		p.m_ghost_col[ i ] = shadow_u32( kami_tint, 1.f - t );
+	}
+	p.m_n_ghosts = s_bar.m_n_ghosts;
+
+	g_render.m_draw_data.emplace_back( e_draw_type::draw_type_callback,
+	                                   std::make_any< callback_draw_object_t >( callback_draw_object_t{ [ p ]( ImDrawList* dl ) { shot_bar_paint( dl, p ); } } ) );
 }
 
 struct graph_sample_t {

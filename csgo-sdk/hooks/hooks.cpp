@@ -267,9 +267,6 @@ bool n_hooks::impl_t::on_attach( )
 
 	initialise_hook( m_is_paused, safe_vfunc( g_interfaces.m_engine_client, 90 ), &n_detoured_functions::is_paused, "CBaseClient::IsPaused()" );
 
-	initialise_hook( m_is_playing_demo, safe_vfunc( g_interfaces.m_engine_client, 82 ), &n_detoured_functions::is_playing_demo,
-	                 "CBaseClient::IsPlayingDemo()" );
-
 	/* custom names: c_engine_client::get_player_info = slot 8 */
 	initialise_hook( m_get_player_info, safe_vfunc( g_interfaces.m_engine_client, 8 ), &n_detoured_functions::get_player_info,
 	                 "CEngineClient::GetPlayerInfo()" );

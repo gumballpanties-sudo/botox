@@ -197,7 +197,8 @@ enum e_smooth_origin {
 };
 
 /* appended, saved configs keep 1 = right / 2 = bottom */
-inline constexpr const char* k_smooth_origin_names = "auto\0right\0bottom\0left\0top\0center\0";
+inline constexpr const char* k_shot_stamina_gradient_names = "off\0horizontal\0vertical\0by speed\0";
+inline constexpr const char* k_smooth_origin_names ="auto\0right\0bottom\0left\0top\0center\0";
 
 enum e_pre_layout {
 	pre_layout_right = 0,
@@ -1474,6 +1475,7 @@ namespace n_variables
 		ADD_VARIABLE( float, m_edgebug_grim_lock_amount, 50.f );
 		ADD_VARIABLE( int, m_edgebug_grim_search, 5 );
 		ADD_VARIABLE( float, m_edgebug_grim_angle_limit, 20.f );
+		ADD_VARIABLE( bool, m_edgebug_grim_mouse_fix, true );
 		ADD_VARIABLE( bool, m_edgebug_visualize, false );
 		ADD_VARIABLE( c_color, m_edgebug_visualize_color, c_color( 255, 255, 255, 255 ) );
 		ADD_VARIABLE( float, m_edgebug_visualize_thickness, 1.5f );
@@ -1501,6 +1503,9 @@ namespace n_variables
 		ADD_VARIABLE( bool, m_edge_surf_avoid_loss, false );
 		ADD_VARIABLE( bool, m_edge_surf_visualize, false );
 		ADD_VARIABLE( c_color, m_edge_surf_visualize_color, c_color( 120, 230, 255, 255 ) );
+		ADD_VARIABLE( int, m_edge_surf_sound, 0 );
+		ADD_VARIABLE( std::string, m_edge_surf_sound_custom, "" );
+		ADD_VARIABLE( float, m_edge_surf_sound_volume, 1.f );
 		ADD_VARIABLE( bool, m_fix_air_stucks, false );
 
 		ADD_VARIABLE( bool, m_ladder_bug, false );
@@ -1509,6 +1514,8 @@ namespace n_variables
 		ADD_VARIABLE( key_bind_t, m_poop_ladder_jump_key, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( float, m_poop_ladder_jump_strength, 150.f );
 		ADD_VARIABLE( float, m_poop_ladder_jump_height, 128.f );
+		ADD_VARIABLE( bool, m_jetpack_bind, false );
+		ADD_VARIABLE( key_bind_t, m_jetpack_bind_key, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( bool, m_ladder_glide, false );
 		ADD_VARIABLE( key_bind_t, m_ladder_glide_key, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( bool, m_ladder_freelook_climb, false );
@@ -1797,6 +1804,40 @@ namespace n_variables
 		ADD_VARIABLE( float, m_units_indicator_scale, 1.f );
 		ADD_VARIABLE( int, m_units_indicator_padding, 95 );
 		ADD_VARIABLE( float, m_units_indicator_stay, 3.f );
+		ADD_VARIABLE( int, m_units_indicator_style, 0 );
+		ADD_VARIABLE( int, m_units_indicator_smooth_origin, 0 );
+		ADD_VARIABLE( float, m_units_indicator_smooth_angle, 0.f );
+		ADD_VARIABLE( bool, m_units_indicator_smooth_random_angle, false );
+		ADD_VARIABLE( bool, m_units_indicator_smooth_drive_by, false );
+		ADD_VARIABLE( float, m_units_indicator_shadow_blur, 0.f );
+		ADD_VARIABLE( c_color, m_units_indicator_shadow_color, c_color( 0, 0, 0, 255 ) );
+		ADD_VARIABLE( int, m_units_indicator_shadow_x, 1 );
+		ADD_VARIABLE( int, m_units_indicator_shadow_y, 1 );
+		ADD_VARIABLE( bool, m_units_indicator_outline, false );
+		ADD_VARIABLE( c_color, m_units_indicator_outline_color, c_color( 0, 0, 0, 255 ) );
+		ADD_VARIABLE( int, m_units_indicator_outline_px, 1 );
+
+		ADD_VARIABLE( bool, m_shot_stamina_indicator, false );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_style, 0 );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_smooth_origin, 0 );
+		ADD_VARIABLE( float, m_shot_stamina_indicator_smooth_angle, 0.f );
+		ADD_VARIABLE( bool, m_shot_stamina_indicator_smooth_drive_by, false );
+		ADD_VARIABLE( c_color, m_shot_stamina_indicator_color, c_color( 255, 255, 255, 255 ) );
+		ADD_VARIABLE( c_color, m_shot_stamina_indicator_bg_color, c_color( 0, 0, 0, 120 ) );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_gradient, 0 );
+		ADD_VARIABLE( c_color, m_shot_stamina_indicator_color2, c_color( 120, 255, 120, 255 ) );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_rounding, 0 );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_width, 120 );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_height, 4 );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_padding, 160 );
+		ADD_VARIABLE( bool, m_shot_stamina_indicator_shadow, true );
+		ADD_VARIABLE( float, m_shot_stamina_indicator_shadow_blur, 0.f );
+		ADD_VARIABLE( c_color, m_shot_stamina_indicator_shadow_color, c_color( 0, 0, 0, 255 ) );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_shadow_x, 1 );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_shadow_y, 1 );
+		ADD_VARIABLE( bool, m_shot_stamina_indicator_outline, false );
+		ADD_VARIABLE( c_color, m_shot_stamina_indicator_outline_color, c_color( 0, 0, 0, 255 ) );
+		ADD_VARIABLE( int, m_shot_stamina_indicator_outline_px, 1 );
 
 		ADD_VARIABLE( bool, m_net_graph, false );
 		ADD_VARIABLE_VECTOR( bool, 11, m_net_graph_items, true );
@@ -2218,6 +2259,7 @@ namespace n_variables
 
 		ADD_VARIABLE( bool, m_panorama_hud_color, false );
 		ADD_VARIABLE( c_color, m_panorama_hud_color_value, c_color( 255, 255, 255, 255 ) );
+		ADD_VARIABLE( bool, m_panorama_hud_color_additive, false );
 
 		ADD_VARIABLE( bool, m_square_radar, false );
 

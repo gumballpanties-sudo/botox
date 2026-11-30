@@ -687,6 +687,13 @@ static void aventum_frame( ImDrawList* list, const ImVec2& pos, const ImVec2& si
 	list->PopClipRect( );
 }
 
+/* aventum tab bar ( +0x240570 ): selected tab = 2 horizontal halves over its whole rect, accent alpha 0 -> 4 % -> 0 */
+static void aventum_tab_glow( ImDrawList* list, const ImVec2& pos, const ImVec2& size, const ImColor& accent, const float amount )
+{
+	if ( amount > 0.f )
+		RenderFadedGradientLine( list, pos, size, ImColor( accent.Value.x, accent.Value.y, accent.Value.z, 0.04f * amount ) );
+}
+
 /* primordial look, layout untouched: black 180 line 1 px outside the r9 frame, solid accent line under the band
    ( its header line, over the faded one ) */
 static void primordial_frame( ImDrawList* list, const ImVec2& pos, const ImVec2& size, const float band_height )
@@ -749,6 +756,8 @@ static void menu_style_apply( ImGuiStyle& style, const menu_style_t& s )
 	g_render.m_menu_font_slots[ 0 ] = s.m_font;
 	g_render.m_menu_font_slots[ 1 ] = s.m_font_bold;
 
+	g_menu_aventum = s.m_aventum;
+
 	/* primordial scrollbar: track 34, thumb 41 / hover 61 ( held = accent, ScrollbarEx ), round ends */
 	if ( s.m_primordial ) {
 		set( ImGuiCol_ScrollbarBg, IM_COL32( 34, 34, 34, 255 ) );
@@ -807,6 +816,7 @@ void n_menu::impl_t::on_end_scene( )
 			ImGui::GetStyle( )              = this->m_saved;
 			g_render.m_menu_font_slots[ 0 ] = e_font_names::font_name_verdana_11;
 			g_render.m_menu_font_slots[ 1 ] = e_font_names::font_name_verdana_bd_11;
+			g_menu_aventum                  = false;
 		}
 	} style_scope;
 
@@ -932,6 +942,8 @@ void n_menu::impl_t::on_end_scene( )
 			const float lit = selected_animation.AnimationData->second;
 
 			draw_list->AddRectFilled( tab_min, tab_max, ImGui::GetColorU32( ImGuiCol_MenuBand ), rounding );
+			if ( menu_style.m_aventum )
+				aventum_tab_glow( draw_list, tab_min, ImVec2( tab_width, tab_height ), accent_color, lit );
 			draw_list->AddRect( tab_min, tab_max, ImGui::GetColorU32( ImGuiCol_MenuOutline ), rounding );
 
 			RenderFadedGradientLine( draw_list, ImVec2( tab_min.x, tab_max.y - 1.f ), ImVec2( tab_width, 1.f ),
@@ -939,9 +951,13 @@ void n_menu::impl_t::on_end_scene( )
 
 			const auto text_size = tab_font->CalcTextSizeA( tab_font->FontSize, FLT_MAX, 0.f, name );
 
+			/* aventum tab text: selected = accent, else 149, no hover */
+			const ImU32 idle = menu_style.m_aventum ? ImGui::GetColorU32( ImGuiCol_TextDisabled )
+			                                        : ImGui::GetColorU32( ImGuiCol_Text, hovered_text_animation.AnimationData->second );
+
 			draw_list->AddText( tab_font, tab_font->FontSize,
 			                    ImVec2( ImFloor( tab_min.x + ( tab_width - text_size.x ) / 2.f ), ImFloor( tab_min.y + ( tab_height - text_size.y ) / 2.f ) ),
-			                    ImColor::Blend( ImGui::GetColorU32( ImGuiCol_Text, hovered_text_animation.AnimationData->second ), accent, lit ), name );
+			                    ImColor::Blend( idle, accent, lit ), name );
 
 			tab_y = tab_max.y + tab_gap;
 
@@ -1058,8 +1074,14 @@ void n_menu::impl_t::on_end_scene( )
 
 				const auto page_text_size = page_font->CalcTextSizeA( page_font->FontSize, FLT_MAX, 0.f, page_name );
 
-				ImColor page_color = ImColor::Blend( ImGui::GetColorU32( ImGuiCol_Text, page_hover_animation.AnimationData->second ), accent,
-				                                     page_selected_animation.AnimationData->second );
+				/* aventum subtab bar ( 2nd glow copy, 0x34740e0d ): same 4 % glow, selected = accent, else 149 */
+				if ( menu_style.m_aventum )
+					aventum_tab_glow( draw_list, row_min, ImVec2( tab_width, page_height ), accent_color,
+					                  page_selected_animation.AnimationData->second * open );
+
+				ImColor page_color = ImColor::Blend( menu_style.m_aventum ? ImGui::GetColorU32( ImGuiCol_TextDisabled )
+				                                                          : ImGui::GetColorU32( ImGuiCol_Text, page_hover_animation.AnimationData->second ),
+				                                     accent, page_selected_animation.AnimationData->second );
 				page_color.Value.w *= open;
 
 				draw_list->AddText( page_font, page_font->FontSize,

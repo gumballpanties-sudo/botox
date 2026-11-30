@@ -488,6 +488,24 @@ static unsigned long __stdcall lyrics_thread( void* )
 	return 0;
 }
 
+static std::atomic< bool > g_va_watch_alive{ false };
+
+/* va region walk = ~8.6k VirtualQuery, 45-60 ms ( 11-29 ): on the render thread that was a hitch every second. end_scene reads level only */
+static unsigned long __stdcall va_watch_thread( void* )
+{
+	LI_FN( SetThreadPriority )( LI_FN( GetCurrentThread )( ), THREAD_PRIORITY_BELOW_NORMAL );
+
+	while ( !g_ctx.m_unloading ) {
+		const int steps = n_va_watch::sample( ) == n_va_watch::level_ok ? 20 : 5; // 1 s, 250 ms when low ( map load eats 150 mb a second )
+		for ( int i = 0; i < steps && !g_ctx.m_unloading; ++i )
+			std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
+	}
+
+	g_va_watch_alive = false;
+
+	return 0;
+}
+
 static std::atomic< bool > g_visualizer_thread_alive{ false };
 
 static unsigned long __stdcall visualizer_thread( void* )
@@ -576,6 +594,9 @@ static unsigned long __stdcall on_attach( void* instance )
 
 	g_render.m_reload_fonts = true;
 
+	g_va_watch_alive = true; // before spawn: teardown wait can't miss a thread that hasn't started yet
+	g_utilities.create_thread( va_watch_thread, nullptr );
+
 	g_console.print( "initialising hooks" );
 	if ( !g_hooks.on_attach( ) )
 		g_console.print< n_console::log_level::WARNING >( "failed to initialise hooks" );
@@ -621,7 +642,7 @@ static unsigned long __stdcall on_attach( void* instance )
 	   before the module goes, or they return into freed code */
 	for ( int i = 0; i < 100 && ( g_media_thread_alive || g_visualizer_thread_alive || g_lyrics_thread_alive || g_image_cache.m_worker_alive || g_moi_hud.m_workers > 0 ||
 	                              g_render.m_font_build_running || g_bot_names_fetching || g_discord_rpc_alive || g_image_pick_alive || g_url_image_downloads > 0 ||
-	                              n_chat_extras::g_worker_alive );
+	                              n_chat_extras::g_worker_alive || g_va_watch_alive );
 	      i++ ) {
 		image_pick_cancel( ); // every pass: the dialog may not have been up yet on the first one
 		std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );

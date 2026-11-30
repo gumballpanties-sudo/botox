@@ -39,6 +39,7 @@ namespace n_chud
 		void hide_stock( );
 		void register_system_fonts( );
 		void restore_fonts_conf( );    // put valve's fonts.conf back, a bad one crashes the game
+		void reapply_font( );          // menu "apply again": re-add font + rebuild, any thread
 
 		void register_def_hud_font( );
 		void clear_def_hud_font( );

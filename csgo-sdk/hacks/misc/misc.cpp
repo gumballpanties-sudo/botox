@@ -202,6 +202,38 @@ void n_misc::impl_t::auto_buy( )
 	ab_last = nullptr;
 }
 
+/* self revive: same tick we see ourselves dead on a team ( death or first join ), cmd rides this tick's packet;
+   resend 0.4 s apart, 8 per death, then quiet till alive ( server without the plugin ) */
+void n_misc::impl_t::auto_revive( )
+{
+	static int tries  = 0;
+	static float next = 0.f;
+
+	c_base_entity* const local = g_ctx.m_local;
+	if ( !local || local->is_alive( ) ) {
+		tries = 0;
+		next  = 0.f;
+		return;
+	}
+
+	if ( !GET_VARIABLE( g_variables.m_auto_revive, bool ) )
+		return;
+
+	const int mode    = GET_VARIABLE( g_variables.m_auto_revive_mode, int );
+	const auto picked = player_list_get( g_interfaces.m_engine_client->get_local_player( ) );
+	if ( !( mode == 0 || mode == 1 || mode == 3 || ( mode == 2 && picked && picked->m_revive ) ) )
+		return;
+
+	const int team = local->get_team( );
+	const float now = g_interfaces.m_global_vars_base->m_real_time;
+	if ( ( team != 2 && team != 3 ) || tries >= 8 || now < next )
+		return;
+
+	g_interfaces.m_engine_client->execute_client_cmd( "sm_respawn @me" );
+	tries++;
+	next = now + 0.4f;
+}
+
 void n_misc::impl_t::on_paint_traverse( )
 {
 	this->update_clantag( );

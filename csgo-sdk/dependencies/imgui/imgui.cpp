@@ -5863,10 +5863,13 @@ bool ImGui::BeginChildEx( const char* name, ImGuiID id, const ImVec2& size_arg, 
 
 		const ImColor text_color = GetColorU32( ImGuiCol_Text );
 
+		/* aventum group ( +0x23f6a0 ): title = accent */
 		parent_window->DrawList->AddText(
 			g_render.menu_font( true ), g_render.menu_font( true )->FontSize,
 			draw_position + ImVec2( ( child_window->Size.x - text_size.x ) / 2.f, ( 20.f - text_size.y ) / 2.f ),
-			ImColor( text_color.Value.x, text_color.Value.y, text_color.Value.z, text_color.Value.w * text_animation.AnimationData->second ), name );
+			g_menu_aventum ? ImU32( accent_color )
+			               : ImU32( ImColor( text_color.Value.x, text_color.Value.y, text_color.Value.z, text_color.Value.w * text_animation.AnimationData->second ) ),
+			name );
 
 		RenderFadedGradientLine( parent_window->DrawList, draw_position + ImVec2( 0.f, 20.f ), ImVec2( child_window->Size.x, 1.f ),
 		                         ImColor( accent_color.Value.x, accent_color.Value.y, accent_color.Value.z ) );

@@ -12,14 +12,11 @@ namespace n_server_browser
 {
 	struct server_t {
 		std::string m_name, m_map, m_address; /* address = ip:connection port */
-		std::uint32_t m_app_id = 0;             /* the app the server registered under */
 		int m_players = 0, m_max_players = 0, m_bots = 0, m_ping = 0;
 		bool m_password = false, m_secure = false, m_cybershoke = false;
 	};
 
 	struct status_t {
-		std::string m_version; /* steam.inf PatchVersion, "" = not found -> no version filter */
-		std::uint32_t m_app_id = 0; /* the running game's */
 		bool m_secure_allowed  = true; /* live every frame: insecure bypass toggle re-filters without a new query */
 		bool m_refreshing      = true; /* menu asks on first open, main thread starts it next frame */
 		bool m_no_steam        = false;

@@ -549,6 +549,28 @@ static void merge_extended_glyphs( ImFontAtlas* atlas, const float size, const u
 	}
 }
 
+/* aventum.dll text object ( ctor +0x2b3c0 stores size = 6 * 2 ) draws every gui string at 12 px from its 14 px atlas font:
+   bake that scale into the glyph quads + metrics so every FontSize / CalcTextSize caller matches. once per fresh atlas */
+static void draw_at_size( ImFont* font, const float size )
+{
+	if ( !font || font->FontSize <= 0.f || font->FontSize == size )
+		return;
+
+	const float k = size / font->FontSize;
+	for ( ImFontGlyph& glyph : font->Glyphs ) {
+		glyph.X0 *= k;
+		glyph.Y0 *= k;
+		glyph.X1 *= k;
+		glyph.Y1 *= k;
+		glyph.AdvanceX *= k;
+	}
+
+	font->FontSize = size;
+	font->Ascent *= k;
+	font->Descent *= k;
+	font->BuildLookupTable( );
+}
+
 static bool build_fonts( font_set_t& set, const font_request_t& request )
 {
 	ImFontAtlas* const atlas = set.m_atlas = IM_NEW( ImFontAtlas )( );
@@ -904,7 +926,11 @@ static bool build_fonts( font_set_t& set, const font_request_t& request )
 	                                                                          : fonts[ e_font_names::font_name_verdana_11 ],
 	                    e_glyph_tier::glyph_tier_basic );
 
-	return ImGuiFreeType::BuildFontAtlas( atlas, 0x0 );
+	if ( !ImGuiFreeType::BuildFontAtlas( atlas, 0x0 ) )
+		return false;
+
+	draw_at_size( fonts[ e_font_names::font_name_aventum_verdana_14 ], 12.f );
+	return true;
 }
 
 /* std::thread entry is noexcept: a throw out of a bake = std::terminate = abort, game dead ( 11-18 ). caught = failed bake */
@@ -1186,7 +1212,15 @@ static bool build_dpi_fonts( dpi_font_set_t& set, const dpi_font_request_t& requ
 		}
 	}
 
-	return ImGuiFreeType::BuildFontAtlas( atlas, 0x0 );
+	if ( !ImGuiFreeType::BuildFontAtlas( atlas, 0x0 ) )
+		return false;
+
+	/* base drawn under its baked size ( draw_at_size ): twin follows, so twin / base stays = scale ( RenderText snap grid ) */
+	for ( int i = 0; i < set.m_count; ++i )
+		if ( set.m_bases[ i ]->ConfigDataCount > 0 && set.m_bases[ i ]->FontSize != set.m_bases[ i ]->ConfigData[ 0 ].SizePixels )
+			draw_at_size( set.m_fonts[ i ], set.m_bases[ i ]->FontSize * scale );
+
+	return true;
 }
 
 /* 4096 x 4096 = 16 mb as A8. a 30 px font at 200 % alone is ~5.5 m px, 32 bit process */

@@ -1188,7 +1188,7 @@ void n_botox_net::impl_t::apply_gloves( )
 			if ( rebuilt )
 				continue;
 
-			const auto entry  = g_interfaces.m_client_entity_list->get_highest_entity_index( ) + 1;
+			const auto entry  = free_glove_entry( );
 			const auto serial = rand( ) % 0x1000;
 			glove             = make_glove( entry, serial );
 			if ( !glove )

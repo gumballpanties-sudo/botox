@@ -707,7 +707,7 @@ static void pf_edges( pf_ctx_t& c, const c_vector& col, float lo, float hi, std:
 	}
 }
 
-static int pf_surf( pf_ctx_t& c, const pf_spot_t& sp, float& got, float& slid )
+static int pf_surf_at( pf_ctx_t& c, const pf_spot_t& sp, float& got, float& slid )
 {
 	slid  = 0.f;
 	int o = pf_hold( c.cmd, sp.o, c.push, c.fwd, c.side, c.pin, c.step, got );
@@ -720,6 +720,25 @@ static int pf_surf( pf_ctx_t& c, const pf_spot_t& sp, float& got, float& slid )
 		g_prediction.m_bounds_max_speed = 0.f;
 	}
 	return o;
+}
+
+/* prop hull clip rests ~1/32 out ( nuke catch 0.03119 ): the start CategorizePosition grounds a nearer hull on the prop top */
+static int pf_surf( pf_ctx_t& c, pf_spot_t& sp, float& got, float& slid )
+{
+	const int o = pf_surf_at( c, sp, got, slid );
+	if ( o != pf_grounded || !sp.prop || sp.gap >= k_pf_gap_rest )
+		return o;
+	pf_spot_t rest = sp;
+	rest.o         = sp.o + c.n * ( k_pf_gap_rest - sp.gap );
+	rest.gap       = k_pf_gap_rest;
+	float got2 = 0.f, slid2 = 0.f;
+	const int o2 = pf_surf_at( c, rest, got2, slid2 );
+	if ( o2 == pf_grounded )
+		return o;
+	sp   = rest;
+	got  = got2;
+	slid = slid2;
+	return o2;
 }
 
 /* held from sp.o + d with no rise = the seam caught the head at that tick start */
@@ -995,8 +1014,8 @@ static void pf_catch_check( c_user_cmd* cmd )
 			float got = 0.f, slid = 0.f;
 			const bool gate = pf_surf_gate( c, sp, true );
 			const int o     = pf_surf( c, sp, got, slid );
-			probe += std::format( " | probe at catch z {}: gate {} sim {} slide {:+.0f}{}", duck ? "ducked" : "standing", gate ? "pass" : "fail", k_pf_why[ o ], slid,
-			                      sp.prop ? " prop" : sp.disp ? " disp" : "" );
+			probe += std::format( " | probe at catch z {}: gate {} sim {} slide {:+.0f}{}{}", duck ? "ducked" : "standing", gate ? "pass" : "fail", k_pf_why[ o ], slid,
+			                      sp.prop ? " prop" : sp.disp ? " disp" : "", sp.gap == k_pf_gap_rest ? " rest gap" : "" );
 		}
 		g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
 		s_pf_h              = k_pf_hull;
@@ -1604,8 +1623,9 @@ struct pm_seg_t {
 	ImU32 col;
 };
 
-/* max_dist: nearest point of the line to you, so skybox seams stay hidden */
-static void pm_add_segs( const std::vector< c_vector >& lines, ImU32 base, float max_dist, std::vector< pm_seg_t >& segs )
+/* max_dist: nearest point of the line to you, so skybox seams stay hidden. fade_ends off = full alpha end to end ( finder length lines:
+   the ends are the measured surf ends ) */
+static void pm_add_segs( const std::vector< c_vector >& lines, ImU32 base, float max_dist, std::vector< pm_seg_t >& segs, bool fade_ends = true )
 {
 	const bool cull    = max_dist > 0.f && g_ctx.m_local;
 	const c_vector eye = cull ? g_ctx.m_local->get_origin( ) : c_vector( 0.f, 0.f, 0.f );
@@ -1620,12 +1640,12 @@ static void pm_add_segs( const std::vector< c_vector >& lines, ImU32 base, float
 			if ( eye.dist_to( a + dir * t ) > max_dist )
 				continue;
 		}
-		const float fade = ( std::min )( 48.f, len * 0.34f );
+		const float fade = fade_ends ? ( std::min )( 48.f, len * 0.34f ) : 0.f;
 		for ( float da = 0.f; da < len - 0.001f; ) {
-			const bool fine = ( std::min )( da, len - da ) < fade + 6.f;
-			const float db  = ( std::min )( da + ( fine ? 6.f : 64.f ), len );
+			const bool fine = fade_ends && ( std::min )( da, len - da ) < fade + 6.f;
+			const float db  = ( std::min )( da + ( fine ? 6.f : fade_ends ? 64.f : 16.f ), len );
 			const float mid = ( da + db ) * 0.5f;
-			const float fa  = std::clamp( ( std::min )( mid, len - mid ) / fade, 0.f, 1.f );
+			const float fa  = fade_ends ? std::clamp( ( std::min )( mid, len - mid ) / fade, 0.f, 1.f ) : 1.f;
 			const float sm  = fa * fa * ( 3.f - 2.f * fa );
 			const ImU32 col = ( base & ~IM_COL32_A_MASK ) | ( static_cast< ImU32 >( 220.f * sm ) << IM_COL32_A_SHIFT );
 			c_vector_2d p0, p1;
@@ -1644,7 +1664,7 @@ static void pm_render( const std::vector< c_vector >& finder_lines = { } )
 		for ( int k = 0; k < pm_kinds; ++k )
 			pm_add_segs( s_pm_lines[ k ], k_pm_col[ k ], GET_VARIABLE( g_variables.m_pixel_finder_map_max_dist, float ), segs );
 	if ( !finder_lines.empty( ) )
-		pm_add_segs( finder_lines, GET_VARIABLE( g_variables.m_point_clr_pf_ps, c_color ).get_u32( ), 0.f, segs );
+		pm_add_segs( finder_lines, GET_VARIABLE( g_variables.m_point_clr_pf_ps, c_color ).get_u32( ), 0.f, segs, false );
 	if ( segs.empty( ) )
 		return;
 	g_render.m_draw_data.emplace_back( e_draw_type::draw_type_callback, std::make_any< callback_draw_object_t >( callback_draw_object_t{ [ segs ]( ImDrawList* dl ) {
@@ -1940,8 +1960,8 @@ void n_movement::impl_t::pixel_finder( c_user_cmd* cmd )
 			if ( sp.prop )
 				Point_ps_prop.push_back( dot );
 			Point_len.push_back( { dot, z, lat, duck } );
-			botox_dbg_log( "[pf ps] dot z %.4f | %s %.4f lat %+.1f %s slide %+.0f, %s%s", got, h.seam ? "seam" : "edge", h.z, lat, duck ? "ducked" : "standing", slid,
-			               sp.disp ? "disp" : "brush", sp.prop ? " prop" : "" );
+			botox_dbg_log( "[pf ps] dot z %.4f | %s %.4f lat %+.1f %s slide %+.0f, %s%s%s", got, h.seam ? "seam" : "edge", h.z, lat, duck ? "ducked" : "standing", slid,
+			               sp.disp ? "disp" : "brush", sp.prop ? " prop" : "", sp.gap == k_pf_gap_rest ? " rest gap" : "" );
 			if ( n_pf::is_marker( got ) ) {
 				if ( !c.axial || sp.disp )
 					++s.tb_unverified;

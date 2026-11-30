@@ -60,6 +60,8 @@ bool g_air_stuck_owns_cmd = false;
 bool g_air_stuck_holding = false;
 /* 11-17: duck latch let go after a crouched ride ( surf end / end wall hang ) = PRE keeps the crouch where the latch forced it */
 static bool s_ps_keep_duck = false;
+/* last tick run_detections saw a performed eb / edge surf / pixel surf; units_track voids a jump that holds one */
+static int s_units_trick_tick = INT_MIN;
 
 bool g_air_stuck_owned_prev_tick = false;
 
@@ -334,6 +336,7 @@ void movement_add_window( int type, const std::string& info )
 }
 int ignoretime = 0;
 void poop_ladder_jump( c_user_cmd* cmd );
+void jetpack_bind( );
 
 void n_movement::impl_t::on_create_move_pre( )
 {
@@ -385,6 +388,7 @@ void n_movement::impl_t::on_create_move_pre( )
 
 	/* before any early return: key up must give back sv_jump_impulse / -jetpack */
 	poop_ladder_jump( g_ctx.m_cmd );
+	jetpack_bind( );
 	this->pixel_finder( g_ctx.m_cmd );
 	gnd_wish_check( "pixel_finder" );
 	this->ladder_freelook_climb( g_ctx.m_cmd );
@@ -1642,36 +1646,64 @@ void n_movement::impl_t::air_stuck_serverside( c_user_cmd* cmd )
 	prev_key_pressed = key_pressed;
 }
 
+/* bhop clamp ( csgosrc2019 cs_gamemovement.cpp:898 ): jump scales 3D speed to 1.1 * m_flMaxspeed. jump tick vz = -gravity * dt / 2
+   ( StartGravity runs first ), so 2d room = sqrt( cap^2 - vz^2 ) = 285.92 knife 64t */
+float n_movement::impl_t::pixel_surf_target( ) const
+{
+	const float vz  = 0.5f * g_convars.float_or( HASH_BT( "sv_gravity" ), 800.f ) * n_tick::interval( );
+	const float cap = 1.1f * g_ctx.m_local->get_max_speed( ) - 0.01f;
+	return cap > vz ? std::sqrt( cap * cap - vz * vz ) : 0.f;
+}
+
+/* brake opposite vel ( air, tick start ) to target - 2. AirAccelerate ( gamemovement.cpp:2307 ): dv = airaccel * wish * dt * friction.
+   friction set by last tick's CategorizePosition ( :2775, before FinishGravity ) at vz + g*dt/2: 0.25 if 0 < that <= 140 ( :4690 ), else 1 */
+bool n_movement::impl_t::pixel_surf_brake( const c_vector& vel, const float view_yaw, float& fwd, float& side ) const
+{
+	const float target = pixel_surf_target( );
+	const float speed  = vel.length_2d( );
+	const float accel  = g_convars.float_or( HASH_BT( "sv_airaccelerate" ), 12.f );
+	if ( target <= 0.f || speed < target || accel <= 0.f )
+		return false;
+	const float vz_mid = vel.m_z + 0.5f * g_convars.float_or( HASH_BT( "sv_gravity" ), 800.f ) * n_tick::interval( );
+	const float fric   = vz_mid > 0.f && vz_mid <= 140.f ? 0.25f : 1.f;
+	const float wish   = std::min( ( speed + 2.f - target ) * n_tick::rate( ) / ( accel * fric ), 450.f );
+	c_vector back    = vel * -1.f;
+	back.m_z         = 0.f;
+	const float rot  = deg2rad( back.to_angle2( ).m_y - view_yaw );
+	fwd              = std::cos( rot ) * wish;
+	side             = -std::sin( rot ) * wish;
+	return true;
+}
+
 void n_movement::impl_t::pixel_surf_fix( )
 {
-	if ( !g_ctx.m_local )
+	if ( !g_ctx.m_local || !g_ctx.m_local->is_alive( ) )
 		return;
-	if ( !g_ctx.m_local->is_alive( ) )
+	/* clamp only fires on a jump ( tick after landing ). brake is decided the tick before, so a press in the last 13 ticks counts;
+	   a lone tap only on the jump tick itself is unseen */
+	static int jump_tick = -1000000;
+	if ( m_user_buttons_raw & in_jump )
+		jump_tick = g_ctx.m_cmd->m_tick_count;
+	if ( const int since = g_ctx.m_cmd->m_tick_count - jump_tick; since < 0 || since > n_tick::ticks( 13 ) )
 		return;
-	if ( g_prediction.backup_data.m_velocity.m_z > 0.f )
+	/* air brake math: player must start the tick in air */
+	if ( g_prediction.backup_data.m_velocity.m_z > 0.f || g_prediction.backup_data.m_move_type != e_move_types::move_type_walk ||
+	     ( g_prediction.backup_data.m_flags & e_flags::fl_onground ) )
+		return;
+	if ( g_convars.int_or( HASH_BT( "sv_enablebunnyhopping" ), 0 ) != 0 )
 		return;
 	if ( g_input.check_input( &GET_VARIABLE( g_variables.m_pixel_surf_assist_key, key_bind_t ) ) )
 		return;
 	if ( g_input.check_input( &GET_VARIABLE( g_variables.m_bounce_assist_key, key_bind_t ) ) )
 		return;
-	if ( g_prediction.backup_data.m_velocity.length_2d( ) >= 285.91f ) {
-		if ( g_ctx.m_local->get_flags( ) & 1 ) {
-			static auto sv_airAcelerate = g_interfaces.m_convar->find_var( "sv_airaccelerate" );
-			if ( !sv_airAcelerate ) {
-				return;
-			}
-			float Razn                  = ( ( g_prediction.backup_data.m_velocity.length_2d( ) + 2.f - 285.91f ) / 12.f * n_tick::rate( ) );
-			c_vector velocity           = g_prediction.backup_data.m_velocity * -1.f;
-			velocity.m_z                = 0.f;
-			float rotation              = deg2rad( velocity.to_angle2( ).m_y - g_ctx.m_cmd->m_view_point.m_y );
-			float cos_rot               = cos( rotation );
-			float sin_rot               = sin( rotation );
-			float forwardmove           = cos_rot * Razn;
-			float sidemove              = -sin_rot * Razn;
-			g_ctx.m_cmd->m_forward_move = forwardmove;
-			g_ctx.m_cmd->m_side_move    = sidemove;
-		}
-	}
+	if ( !( g_ctx.m_local->get_flags( ) & e_flags::fl_onground ) )
+		return;
+	if ( this->pixel_surf_brake( g_prediction.backup_data.m_velocity, g_ctx.m_cmd->m_view_point.m_y, g_ctx.m_cmd->m_forward_move,
+	                             g_ctx.m_cmd->m_side_move ) )
+		return;
+	/* started under the cap: own air strafe must not push it over on the landing */
+	if ( g_ctx.m_local->get_velocity( ).length_2d( ) > this->pixel_surf_target( ) )
+		g_ctx.m_cmd->m_forward_move = g_ctx.m_cmd->m_side_move = 0.f;
 }
 void n_movement::impl_t::long_jump( )
 {
@@ -4041,6 +4073,18 @@ void poop_ladder_jump( c_user_cmd* )
 	was_rising = rising;
 }
 
+void jetpack_bind( )
+{
+	/* +jetpack while key held, -jetpack once on release / off / eject */
+	static bool active = false;
+	const bool want    = GET_VARIABLE( g_variables.m_jetpack_bind, bool ) && !g_ctx.m_eject_restoring && g_interfaces.m_engine_client->is_in_game( ) &&
+	                  g_input.check_input( &GET_VARIABLE( g_variables.m_jetpack_bind_key, key_bind_t ) );
+	if ( want == active )
+		return;
+	active = want;
+	g_interfaces.m_engine_client->execute_client_cmd( want ? "+jetpack" : "-jetpack" );
+}
+
 bool botox_is_ladder_trace( const trace_t& tr );
 
 /* edge surf holds / guides this cmd ( edge_surf.cpp ): lights the esurf indicator */
@@ -4860,6 +4904,7 @@ void n_movement::impl_t::run_detections( )
 			return;
 		}
 		on_healthshot( 1 );
+		s_units_trick_tick = current_tick;
 		g_edge_bug_chain = ++edge_bug_chain;
 		botox_dbg_log( "EBC: eb src=%s chain=%d ground_ticks=%d tick=%d bug=%d", src, edge_bug_chain, ground_ticks, current_tick, bug_tick );
 		points_on_trick( e_points_trick::edge_bug );
@@ -4937,6 +4982,8 @@ void n_movement::impl_t::run_detections( )
 		botox_dbg_log( "TBC: as noclip=%d vz=%.3f tick=%d", g_air_stuck_noclip_active ? 1 : 0, vz, current_tick );
 
 	const bool ps_phys = pinned && prev_pinned && speed > 0.f && !as_phys && !states.m_texture_bug_surf && m_pixelsurf_data.m_start_pin_kind != 2 && !es_phys;
+	if ( es_phys || ps_phys )
+		s_units_trick_tick = current_tick;
 	static int ps_off = INT_MAX;
 	if ( detect( ps_phys, ps_off, e_detection_types::detect_ps, CHAT_TOKEN_PIXELSURF, e_points_trick::pixel_surf, e_points_trick::pixel_surf_ride ) ) {
 		on_healthshot( 2 );
@@ -5005,7 +5052,9 @@ void n_movement::impl_t::run_detections( )
 		s.was_surfing = surfing;
 	};
 
-	static surf_sound_t ps_sound{ }, tb_sound{ };
+	static surf_sound_t ps_sound{ }, tb_sound{ }, es_sound{ };
+	surf_sound( es_sound, es_phys, GET_VARIABLE( g_variables.m_edge_surf_sound, int ),
+	            GET_VARIABLE( g_variables.m_edge_surf_sound_volume, float ), GET_VARIABLE( g_variables.m_edge_surf_sound_custom, std::string ) );
 	surf_sound( ps_sound, ps_phys, GET_VARIABLE( g_variables.m_pixel_surf_sound, int ),
 	            GET_VARIABLE( g_variables.m_pixel_surf_sound_volume, float ), GET_VARIABLE( g_variables.m_pixel_surf_sound_custom, std::string ) );
 	surf_sound( tb_sound, tb_phys, GET_VARIABLE( g_variables.m_texture_bug_sound, int ),
@@ -5149,57 +5198,59 @@ void n_movement::impl_t::jump_stats( )
 		n_interfaces::chat_element->chatprintf( 0, 0, CHAT_TOKEN_JUMPSTATS );
 }
 
-/* grimv5 units indicator tracking: takeoff = last grounded origin, units = 2d dist + 32. jb mid air keeps the
-   takeoff, only widens the height gate. vertical option drops the gate and keeps the z diff */
+/* grimv5 units indicator: takeoff = last grounded origin ( or first air tick when no takeoff was seen, ladder exit ),
+   units = 2d dist + 32. no height gate; vertical option only adds the z diff text.
+   void: a jump holding a performed eb / edge surf / pixel surf ( run_detections, s_units_trick_tick ) never shows.
+   a landing waits k_confirm ticks before it shows: an eb straight into the ground is confirmed up to 2 ticks late */
 void n_movement::impl_t::units_track( )
 {
-	static bool s_active = false, s_jb = false, s_void = false;
-	static int s_last_tick = 0;
+	constexpr int k_confirm = 2;
+	static bool s_active = false, s_pending = false;
 	static c_vector s_start{ };
+	static int s_air_tick = 0, s_land_tick = 0;
+	static units_data_t s_result{ };
 
-	if ( !GET_VARIABLE( g_variables.m_units_indicator, bool ) || !g_ctx.m_cmd ) {
-		s_active = false;
+	const int tick = g_interfaces.m_global_vars_base->m_tick_count;
+	if ( s_units_trick_tick > tick || s_land_tick > tick ) { /* map change rewinds tickcount */
+		s_units_trick_tick = INT_MIN;
+		s_land_tick        = 0;
+		s_active = s_pending = false;
+	}
+
+	if ( !GET_VARIABLE( g_variables.m_units_indicator, bool ) || g_ctx.m_local->get_move_type( ) != move_type_walk ) {
+		s_active = s_pending = false;
 		return;
 	}
 
-	const int tick = g_ctx.m_cmd->m_tick_count;
-	if ( tick != s_last_tick + 1 )
-		s_active = false;
-	s_last_tick = tick;
-
-	if ( g_ctx.m_local->get_move_type( ) != move_type_walk ) {
-		s_active = false;
-		return;
+	if ( s_pending ) {
+		if ( s_units_trick_tick >= s_air_tick )
+			s_pending = false;
+		else if ( tick - s_land_tick >= k_confirm ) {
+			s_pending       = false;
+			s_result.m_time = g_interfaces.m_global_vars_base->m_real_time;
+			m_units_data    = s_result;
+		}
 	}
 
 	const auto& start     = g_prediction.backup_data;
 	const bool was_ground = ( start.m_flags & fl_onground ) != 0;
 	const bool now_ground = ( g_ctx.m_local->get_flags( ) & fl_onground ) != 0;
 
-	if ( was_ground && !now_ground ) {
+	if ( !now_ground ) {
+		if ( was_ground || !s_active ) {
+			s_start = start.m_origin;
+			/* a late eb of the last landing must not void this jump */
+			s_air_tick = s_land_tick ? std::max( tick, s_land_tick + k_confirm + 1 ) : tick;
+		}
 		s_active = true;
-		s_jb = s_void = false;
-		s_start = start.m_origin;
 		return;
 	}
 	if ( !s_active )
 		return;
 
-	if ( !now_ground ) {
-		if ( start.m_velocity.m_z <= 0.f && g_ctx.m_local->get_velocity( ).m_z > 0.f )
-			s_jb = true;
-		const trick_states_t tricks = get_trick_states( );
-		if ( tricks.m_edge_bug_queued || tricks.m_texture_bug_now || tricks.m_air_stuck_now || tricks.m_wall_climb_now ||
-		     tricks.m_pixel_surf_now )
-			s_void = true;
-		return;
-	}
-
-	s_active = false;
+	s_active           = false;
 	const c_vector end = g_ctx.m_local->get_origin( );
-	const float vert   = end.m_z - s_start.m_z;
-	if ( s_void || ( !GET_VARIABLE( g_variables.m_units_indicator_vertical, bool ) && std::fabs( vert ) >= ( s_jb ? 16.f : 2.f ) ) )
-		return;
-
-	m_units_data = { s_start.dist_to_2d( end ) + 32.f, vert, g_interfaces.m_global_vars_base->m_real_time };
+	s_result           = { s_start.dist_to_2d( end ) + 32.f, end.m_z - s_start.m_z, -1.f };
+	s_land_tick        = tick;
+	s_pending          = s_units_trick_tick < s_air_tick;
 }

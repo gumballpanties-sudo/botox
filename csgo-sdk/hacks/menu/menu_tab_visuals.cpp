@@ -2615,9 +2615,15 @@ void n_menu::impl_t::tab_visuals( )
 			ImGui::Checkbox( "hud color", &GET_VARIABLE( g_variables.m_panorama_hud_color, bool ) );
 
 			if ( GET_VARIABLE( g_variables.m_panorama_hud_color, bool ) ) {
-				ImGui::SameLine( );
-				ImGui::ColorEdit4( "##hud color picker", &GET_VARIABLE( g_variables.m_panorama_hud_color_value, c_color ),
-				                   color_picker_alpha_flags );
+				ImGui::OptionPopup(
+					"hud color settings",
+					[ & ]( ) {
+						ImGui::ColorEdit4( "color##hud color picker", &GET_VARIABLE( g_variables.m_panorama_hud_color_value, c_color ),
+						                   color_picker_alpha_flags );
+
+						ImGui::Checkbox( "additive##hud color", &GET_VARIABLE( g_variables.m_panorama_hud_color_additive, bool ) );
+					},
+					ImVec2( 220.f, -1.f ) );
 			}
 
 			ImGui::Checkbox( "keep killfeed", &GET_VARIABLE( g_variables.m_keep_killfeed, bool ) );

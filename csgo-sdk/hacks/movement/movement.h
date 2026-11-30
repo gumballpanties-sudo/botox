@@ -81,7 +81,8 @@ struct points_check_t {
 	c_vector aa_n{ };
 	float aa_d = 0.f;
 	float aa_retry = 0.f;
-	bool aa_ledge = false; /* no face over the dot = a ledge top ( edge surf's feet pin ) */
+	bool aa_ledge = false; /* no face over the seam = a ledge top ( edge surf's feet pin ) */
+	float aa_run_a = 0.f, aa_run_b = 0.f; /* same face along the wall, off the dot ( a <= 0 <= b ), not saved */
 	/* ps: the finder's walked length at placement ( line ends, xy ), saved. "whole pixelsurf length" aligns anywhere on it */
 	bool aa_len_ok = false;
 	c_vector aa_len_a{ }, aa_len_b{ };
@@ -966,6 +967,8 @@ namespace n_movement
 		void jump_bug_crouch( c_user_cmd* cmd );
 		void jump_bug_assist( c_user_cmd* cmd );
 		void pixel_surf_fix( );
+		float pixel_surf_target( ) const;
+		bool pixel_surf_brake( const c_vector& vel, float view_yaw, float& fwd, float& side ) const;
 		void pixel_surf( float target_ps_velocity );
 		void detect_edgebug( c_user_cmd* cmd );
 		void auto_align( c_user_cmd* cmd );

@@ -508,6 +508,7 @@ void n_menu::impl_t::tab_movement( )
 							ImGui::SliderFloat( "scan time##ebgrimscan", &GET_VARIABLE( g_variables.m_edgebug_grim_scan, float ), 0.f, 1.f, "%.2f" );
 							ImGui::SliderFloat( "lock amount##ebgrimlock", &GET_VARIABLE( g_variables.m_edgebug_grim_lock_amount, float ), 0.f, 100.f, "%.2f" );
 							ImGui::SliderInt( "search amount##ebgrimsearch", &GET_VARIABLE( g_variables.m_edgebug_grim_search, int ), 1, 10 );
+							ImGui::Checkbox( "mouse fix##ebgrimmousefix", &GET_VARIABLE( g_variables.m_edgebug_grim_mouse_fix, bool ) );
 							ImGui::SliderFloat( "auto strafe angle limit##ebgrimangle", &GET_VARIABLE( g_variables.m_edgebug_grim_angle_limit, float ), 0.f, 180.f,
 							                    "%.2f" );
 						}
@@ -671,6 +672,14 @@ void n_menu::impl_t::tab_movement( )
 						ImGui::Checkbox( "visualize##esurfviz", &GET_VARIABLE( g_variables.m_edge_surf_visualize, bool ) );
 						ImGui::ColorEdit4( "visualize color##esurfvizcolor", &GET_VARIABLE( g_variables.m_edge_surf_visualize_color, c_color ),
 						                   color_picker_alpha_flags );
+
+						ImGui::Combo( "detection sound##esurfsound", &GET_VARIABLE( g_variables.m_edge_surf_sound, int ),
+						              "none\0arena switch\0button\0money\0beep\0custom\0" );
+						if ( GET_VARIABLE( g_variables.m_edge_surf_sound, int ) == 5 ) {
+							sound_file_combo( "sound file##esurfsndpath", GET_VARIABLE( g_variables.m_edge_surf_sound_custom, std::string ) );
+						}
+						if ( GET_VARIABLE( g_variables.m_edge_surf_sound, int ) > 0 )
+							ImGui::SliderFloat( "sound volume##esurfsndvol", &GET_VARIABLE( g_variables.m_edge_surf_sound_volume, float ), 0.f, 2.f, "%.2f" );
 					},
 					ImVec2( 220.f, -1.f ) );
 			}
@@ -1137,6 +1146,17 @@ void n_menu::impl_t::tab_movement( )
 					},
 					ImVec2( 220.f, -1.f ) );
 			}
+
+			ImGui::Checkbox( "jetpack bind", &GET_VARIABLE( g_variables.m_jetpack_bind, bool ) );
+			if ( GET_VARIABLE( g_variables.m_jetpack_bind, bool ) ) {
+				ImGui::OptionPopup(
+					"jetpack bind settings",
+					[ & ]( ) {
+						ImGui::Label( "jetpack keybind" );
+						ImGui::Keybind( "jetpack key", &GET_VARIABLE( g_variables.m_jetpack_bind_key, key_bind_t ) );
+					},
+					ImVec2( 220.f, -1.f ) );
+			}
 		}
 		menu_group_end( );
 
@@ -1368,12 +1388,100 @@ void n_menu::impl_t::tab_movement( )
 				ImGui::OptionPopup(
 					"jump units settings",
 					[ & ]( ) {
+						ImGui::Combo( "style##units indicator style", &GET_VARIABLE( g_variables.m_units_indicator_style, int ), k_indicator_style_names );
+
+						if ( const int st = GET_VARIABLE( g_variables.m_units_indicator_style, int ); st == indicator_style_smooth || st == indicator_style_kamibebra ) {
+							ImGui::Combo( "comes from##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_smooth_origin, int ), k_smooth_origin_names );
+							if ( const int o = GET_VARIABLE( g_variables.m_units_indicator_smooth_origin, int );
+							     o != smooth_origin_center && ( st == indicator_style_smooth || o != smooth_origin_auto ) ) {
+								ImGui::Checkbox( "drive by##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_smooth_drive_by, bool ) );
+								ImGui::Checkbox( "random angle##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_smooth_random_angle, bool ) );
+								if ( GET_VARIABLE( g_variables.m_units_indicator_smooth_random_angle, bool ) )
+									ImGui::SliderFloat( "max angle##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_smooth_angle, float ), 0.f, 90.f,
+									                    "%.0f deg", ImGuiSliderFlags_AlwaysClamp );
+								else
+									ImGui::SliderFloat( "angle##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_smooth_angle, float ), -90.f, 90.f,
+									                    "%.0f deg", ImGuiSliderFlags_AlwaysClamp );
+							}
+						}
+
+						if ( GET_VARIABLE( g_variables.m_units_indicator_style, int ) == indicator_style_kamidere )
+							ImGui::ColorEdit4( "kami shadow color##units indicator", &GET_VARIABLE( g_variables.m_indicator_kami_shadow_color, c_color ),
+							                   color_picker_alpha_flags );
+
 						ImGui::Checkbox( "include vertical##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_vertical, bool ) );
 						ImGui::ColorEdit4( "color##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_color, c_color ), color_picker_alpha_flags );
 						ImGui::Checkbox( "shadow##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_shadow, bool ) );
+						if ( GET_VARIABLE( g_variables.m_units_indicator_shadow, bool ) ) {
+							ImGui::SliderFloat( "shadow blur##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_shadow_blur, float ), 0.f, 20.f, "%.1f" );
+							if ( GET_VARIABLE( g_variables.m_units_indicator_style, int ) != indicator_style_kamidere )
+								ImGui::ColorEdit4( "shadow color##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_shadow_color, c_color ),
+								                   color_picker_alpha_flags );
+							ImGui::SliderInt( "shadow x##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_shadow_x, int ), -10, 10, "%d px" );
+							ImGui::SliderInt( "shadow y##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_shadow_y, int ), -10, 10, "%d px" );
+						}
+
+						ImGui::Checkbox( "outline##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_outline, bool ) );
+						if ( GET_VARIABLE( g_variables.m_units_indicator_outline, bool ) ) {
+							ImGui::ColorEdit4( "outline color##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_outline_color, c_color ),
+							                   color_picker_alpha_flags );
+							ImGui::SliderInt( "outline thickness##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_outline_px, int ), 1, 5, "%d px" );
+						}
 						ImGui::SliderFloat( "stay time##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_stay, float ), 0.5f, 10.f, "%.1f s" );
 						ImGui::SliderFloat( "scale##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_scale, float ), k_indicator_scale_min, 3.f, "%.2fx" );
 						ImGui::SliderInt( "position##units indicator", &GET_VARIABLE( g_variables.m_units_indicator_padding, int ), 0, g_ctx.m_height );
+					},
+					ImVec2( 220.f, -1.f ) );
+			}
+
+			ImGui::Checkbox( "shot stamina indicator", &GET_VARIABLE( g_variables.m_shot_stamina_indicator, bool ) );
+			if ( GET_VARIABLE( g_variables.m_shot_stamina_indicator, bool ) ) {
+				ImGui::OptionPopup(
+					"shot stamina settings",
+					[ & ]( ) {
+						ImGui::Combo( "style##shot stamina style", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_style, int ), k_indicator_style_names );
+
+						if ( GET_VARIABLE( g_variables.m_shot_stamina_indicator_style, int ) == indicator_style_smooth ) {
+							ImGui::Combo( "comes from##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_smooth_origin, int ), k_smooth_origin_names );
+							if ( GET_VARIABLE( g_variables.m_shot_stamina_indicator_smooth_origin, int ) != smooth_origin_center ) {
+								ImGui::Checkbox( "drive by##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_smooth_drive_by, bool ) );
+								ImGui::SliderFloat( "angle##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_smooth_angle, float ), -90.f, 90.f, "%.0f deg",
+								                    ImGuiSliderFlags_AlwaysClamp );
+							}
+						}
+
+						if ( GET_VARIABLE( g_variables.m_shot_stamina_indicator_style, int ) == indicator_style_kamidere )
+							ImGui::ColorEdit4( "kami shadow color##shot stamina", &GET_VARIABLE( g_variables.m_indicator_kami_shadow_color, c_color ),
+							                   color_picker_alpha_flags );
+
+						ImGui::Combo( "gradient##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_gradient, int ), k_shot_stamina_gradient_names );
+						const bool grad = GET_VARIABLE( g_variables.m_shot_stamina_indicator_gradient, int ) != 0;
+						ImGui::ColorEdit4( grad ? "start color##shot stamina" : "color##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_color, c_color ),
+						                   color_picker_alpha_flags );
+						if ( grad )
+							ImGui::ColorEdit4( "end color##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_color2, c_color ), color_picker_alpha_flags );
+						ImGui::ColorEdit4( "background##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_bg_color, c_color ), color_picker_alpha_flags );
+						ImGui::Checkbox( "shadow##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_shadow, bool ) );
+						if ( GET_VARIABLE( g_variables.m_shot_stamina_indicator_shadow, bool ) ) {
+							ImGui::SliderFloat( "shadow blur##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_shadow_blur, float ), 0.f, 20.f, "%.1f" );
+							if ( GET_VARIABLE( g_variables.m_shot_stamina_indicator_style, int ) != indicator_style_kamidere )
+								ImGui::ColorEdit4( "shadow color##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_shadow_color, c_color ),
+								                   color_picker_alpha_flags );
+							ImGui::SliderInt( "shadow x##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_shadow_x, int ), -10, 10, "%d px" );
+							ImGui::SliderInt( "shadow y##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_shadow_y, int ), -10, 10, "%d px" );
+						}
+
+						ImGui::Checkbox( "outline##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_outline, bool ) );
+						if ( GET_VARIABLE( g_variables.m_shot_stamina_indicator_outline, bool ) ) {
+							ImGui::ColorEdit4( "outline color##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_outline_color, c_color ),
+							                   color_picker_alpha_flags );
+							ImGui::SliderInt( "outline thickness##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_outline_px, int ), 1, 5, "%d px" );
+						}
+						ImGui::SliderInt( "width##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_width, int ), 10, 600, "%d px" );
+						ImGui::SliderInt( "height##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_height, int ), 1, 40, "%d px" );
+						ImGui::SliderInt( "rounding##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_rounding, int ), 0, 20,
+						                  GET_VARIABLE( g_variables.m_shot_stamina_indicator_rounding, int ) == 0 ? "auto" : "%d px" );
+						ImGui::SliderInt( "position##shot stamina", &GET_VARIABLE( g_variables.m_shot_stamina_indicator_padding, int ), 0, g_ctx.m_height );
 					},
 					ImVec2( 220.f, -1.f ) );
 			}

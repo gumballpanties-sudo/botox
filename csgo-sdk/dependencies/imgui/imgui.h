@@ -3810,6 +3810,16 @@ inline void RenderFadedGradientLine( ImDrawList* draw_list, const ImVec2& positi
 	                                    ImColor( color.Value.x, color.Value.y, color.Value.z, color.Value.w ) );
 }
 
+/* menu theme aventum on ( menu_style_apply sets, style_scope clears ): widgets draw aventum.dll's bodies */
+inline bool g_menu_aventum = false;
+
+/* aventum.dll 2-colour fill ( payload +0x23b3a0, flag 0 ): top -> bottom, rounding 0. colours take style alpha */
+inline void RenderVerticalGradient( ImDrawList* draw_list, const ImVec2& min, const ImVec2& max, const ImU32 top, const ImU32 bottom )
+{
+	const ImU32 t = ImGui::GetColorU32( top ), b = ImGui::GetColorU32( bottom );
+	draw_list->AddRectFilledMultiColor( min, max, t, t, b, b );
+}
+
 // All draw data to render a Dear ImGui frame
 // (NB: the style and the naming convention here is a little inconsistent, we currently preserve them for backward compatibility purpose,
 // as this is one of the oldest structure exposed by the library! Basically, ImDrawList == CmdList)

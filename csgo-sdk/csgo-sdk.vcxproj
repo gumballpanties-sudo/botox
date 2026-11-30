@@ -187,7 +187,6 @@
     <ClCompile Include="hooks\functions\glow_effect_spectator.cpp" />
     <ClCompile Include="hooks\functions\is_hltv.cpp" />
     <ClCompile Include="hooks\functions\is_paused.cpp" />
-    <ClCompile Include="hooks\functions\is_playing_demo.cpp" />
     <ClCompile Include="hooks\functions\random_int.cpp" />
     <ClCompile Include="hooks\functions\get_local_view_angles.cpp" />
     <ClCompile Include="hooks\functions\level_init_post_entity.cpp" />
@@ -471,6 +470,7 @@
     <ClInclude Include="hacks\debug\debug.h" />
     <ClInclude Include="hacks\entity_cache\entity_cache.h" />
     <ClInclude Include="hacks\indicators\indicators.h" />
+    <ClInclude Include="hacks\indicators\shot_stamina_core.h" />
     <ClInclude Include="hacks\indicators\migoo.h" />
     <ClInclude Include="hacks\indicators\miwarp.h" />
     <ClInclude Include="hacks\lagcomp\lagcomp.h" />

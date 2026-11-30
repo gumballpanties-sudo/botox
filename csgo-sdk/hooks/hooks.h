@@ -73,7 +73,6 @@ namespace n_hooks
 		c_detour_hook m_draw_view_models{ };
 		c_detour_hook m_is_hltv{ };
 		c_detour_hook m_is_paused{ };
-		c_detour_hook m_is_playing_demo{ };
 		c_detour_hook m_send_net_msg{ };
 		c_detour_hook m_svc_msg_voice_data{ };
 		c_detour_hook m_draw_static_prop_array_fast{ };
@@ -186,7 +185,6 @@ namespace n_detoured_functions
 	void screen_passes( c_view_setup* setup, bool before_viewmodel );
 	bool __fastcall is_hltv( void* ecx, void* edx );
 	bool __fastcall is_paused( void* ecx, void* edx );
-	bool __fastcall is_playing_demo( void* ecx, void* edx );
 	/* body in hacks/misc/custom_names.cpp */
 	bool __fastcall get_player_info( void* ecx, void* edx, int index, player_info_t* info );
 	bool __fastcall send_net_msg( void* ecx, void* edx, c_net_message* message, bool force_reliable, bool voice );

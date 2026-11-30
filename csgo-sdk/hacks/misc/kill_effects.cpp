@@ -617,8 +617,9 @@ namespace
 		float m_su, m_sv;
 	};
 
-	// kfx_star .. kfx_snowflake = soul shape combo 1..7, same order
-	enum e_kfx_kind : int { kfx_square, kfx_disc, kfx_glow, kfx_smoke, kfx_star, kfx_star5, kfx_triangle, kfx_box, kfx_cross, kfx_butterfly, kfx_snowflake };
+	// kfx_star .. kfx_flower = soul shape combo 1..9, same order
+	enum e_kfx_kind : int {
+		kfx_square, kfx_disc, kfx_glow, kfx_smoke, kfx_star, kfx_star5, kfx_triangle, kfx_box, kfx_cross, kfx_butterfly, kfx_snowflake, kfx_heart, kfx_flower };
 
 	// rebuilt every paint, drawn in kill_effects_world ( main thread both )
 	std::vector< kfx_vertex_t > g_kfx_quads{ };
@@ -2428,6 +2429,56 @@ float snow_dist( float2 p )
 	return s * sqrt( dd );
 }
 
+/* mdi heart svg, right half flattened at 0.1 viewbox units: bottom tip ( 12, 21.35 ) -> lobe -> top notch ( 12, 5.08 ).
+   viewbox -> shape: ( x - 12, 10.785 - y ) / 10.5863 ( min circle ). made by tools/soul_shape_check.py --gen */
+static const float2 k_heart[ 15 ] = {
+	{ 0.0000, -0.9980 }, { 0.1370, -0.8733 }, { 0.4078, -0.6248 }, { 0.6314, -0.4019 }, { 0.8004, -0.1943 }, { 0.9073, 0.0082 },
+	{ 0.9446, 0.2158 }, { 0.9185, 0.3820 }, { 0.8455, 0.5248 }, { 0.7336, 0.6366 }, { 0.5908, 0.7094 }, { 0.4251, 0.7354 },
+	{ 0.2647, 0.7111 }, { 0.1194, 0.6432 }, { 0.0000, 0.5389 } };
+
+// same as bfly_dist: mirrored by abs( x ), edge 0 ( on the axis ) counts for the sign only
+float heart_dist( float2 p )
+{
+	p.x = abs( p.x );
+	float dd = 4.0, s = 1.0;
+	[unroll] for ( int i = 0; i < 15; i++ ) {
+		const float2 vi = k_heart[ i ], vj = k_heart[ i == 0 ? 14 : i - 1 ];
+		const float2 e = vj - vi, w = p - vi;
+		const float2 b = w - e * saturate( dot( w, e ) / dot( e, e ) );
+		if ( i > 0 )
+			dd = min( dd, dot( b, b ) );
+		if ( vi.y < vj.y ? p.y >= vi.y && p.y < vj.y && e.x * w.y > e.y * w.x : p.y < vi.y && p.y >= vj.y && e.x * w.y <= e.y * w.x )
+			s = -s;
+	}
+	return s * sqrt( dd );
+}
+
+/* phosphor flower-bold svg ( evenodd: 5 petals, round hole r 2.5 at 12, 12.5921 ), right half flattened at 0.1 viewbox units:
+   bottom notch ( 12, 18.6849 ) -> petals -> top petal tip. viewbox -> shape: ( x - 12, 12.5921 - y ) / 10.0189, origin = hole center.
+   made by tools/soul_shape_check.py --gen */
+static const float2 k_flower[ 24 ] = {
+	{ 0.0000, -0.6081 }, { 0.0774, -0.7493 }, { 0.2033, -0.8443 }, { 0.3603, -0.8799 }, { 0.5180, -0.8471 }, { 0.6456, -0.7544 },
+	{ 0.7256, -0.6146 }, { 0.7402, -0.4542 }, { 0.6888, -0.3051 }, { 0.5784, -0.1879 }, { 0.7366, -0.1580 }, { 0.8658, -0.0676 },
+	{ 0.9482, 0.0708 }, { 0.9658, 0.2308 }, { 0.9171, 0.3808 }, { 0.8088, 0.5000 }, { 0.6608, 0.5636 }, { 0.5031, 0.5607 },
+	{ 0.3575, 0.4919 }, { 0.3779, 0.6517 }, { 0.3319, 0.8025 }, { 0.2257, 0.9236 }, { 0.1175, 0.9795 }, { 0.0000, 0.9981 } };
+
+// same as bfly_dist, minus the hole ( rotation keeps length, so r is the hole distance )
+float flower_dist( float2 p, float r )
+{
+	p.x = abs( p.x );
+	float dd = 4.0, s = 1.0;
+	[unroll] for ( int i = 0; i < 24; i++ ) {
+		const float2 vi = k_flower[ i ], vj = k_flower[ i == 0 ? 23 : i - 1 ];
+		const float2 e = vj - vi, w = p - vi;
+		const float2 b = w - e * saturate( dot( w, e ) / dot( e, e ) );
+		if ( i > 0 )
+			dd = min( dd, dot( b, b ) );
+		if ( vi.y < vj.y ? p.y >= vi.y && p.y < vj.y && e.x * w.y > e.y * w.x : p.y < vi.y && p.y >= vj.y && e.x * w.y <= e.y * w.x )
+			s = -s;
+	}
+	return max( s * sqrt( dd ), 0.2495 - r );
+}
+
 float4 main( float4 color : TEXCOORD0, float3 shape : TEXCOORD1 ) : COLOR
 {
 	const float r    = length( shape.xy );
@@ -2443,6 +2494,18 @@ float4 main( float4 color : TEXCOORD0, float3 shape : TEXCOORD1 ) : COLOR
 	   in pixel bands ( glow 2 -> disc 1 = hard bars ); spin caps at 0.999 so the bias never reaches the next id */
 	const float kind = shape.z;
 	const float id   = floor( kind + 0.0005 );
+	[branch] if ( id > 11.5 ) {
+		float sn, cs;
+		sincos( frac( kind ) * 6.2831853, sn, cs );
+		const float d = flower_dist( float2( shape.x * cs - shape.y * sn, shape.x * sn + shape.y * cs ), r );
+		return float4( color.rgb, color.a * saturate( -d / fw + 0.5 ) );
+	}
+	[branch] if ( id > 10.5 ) {
+		float sn, cs;
+		sincos( frac( kind ) * 6.2831853, sn, cs );
+		const float d = heart_dist( float2( shape.x * cs - shape.y * sn, shape.x * sn + shape.y * cs ) );
+		return float4( color.rgb, color.a * saturate( -d / fw + 0.5 ) );
+	}
 	/* snowflake: fold to half a 60 deg sector ( tip on +y ), frac( kind ) = orientation. clamped just inside the wedge so the
 	   sign test never lands on a fold edge */
 	[branch] if ( id > 9.5 ) {
