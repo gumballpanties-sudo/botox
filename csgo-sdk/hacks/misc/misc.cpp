@@ -4480,7 +4480,7 @@ c_base_entity* find_player_resource( )
 {
 	static int resource_index = -1;
 
-	if ( !g_interfaces.m_engine_client->is_connected_safe( ) ) {
+	if ( !g_interfaces.m_engine_client->is_connected_or_demo( ) ) {
 		resource_index = -1;
 		return nullptr;
 	}

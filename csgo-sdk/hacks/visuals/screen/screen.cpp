@@ -355,7 +355,7 @@ void n_screen::impl_t::viewmodel_offset( )
 	if ( x == 0.f && y == 0.f && z == 0.f && roll == 0.f )
 		return;
 
-	if ( !g_interfaces.m_engine_client->is_connected_safe( ) )
+	if ( !g_interfaces.m_engine_client->is_connected_or_demo( ) )
 		return;
 
 	const auto local = g_interfaces.m_client_entity_list->get< c_base_entity >( g_interfaces.m_engine_client->get_local_player( ) );

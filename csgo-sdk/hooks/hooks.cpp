@@ -312,7 +312,8 @@ bool n_hooks::impl_t::on_attach( )
 	initialise_hook( m_draw_indexed_primitive, safe_vfunc( g_interfaces.m_direct_device, 82 ), &n_detoured_functions::draw_indexed_primitive,
 	                 "IDirect3DDevice9::DrawIndexedPrimitive()" );
 
-	if ( g_interfaces.m_client_state && g_interfaces.m_engine_client &&
+	/* not in a demo: no full update ever comes, delta packets get dropped = frozen playback ( servermsghandler.cpp:767 ) */
+	if ( g_interfaces.m_client_state && g_interfaces.m_engine_client && !g_interfaces.m_engine_client->is_playing_demo( ) &&
 	     ( g_interfaces.m_engine_client->is_in_game( ) || g_interfaces.m_engine_client->is_connected( ) ) )
 		g_interfaces.m_client_state->m_delta_tick = -1;
 

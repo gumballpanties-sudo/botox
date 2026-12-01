@@ -91,6 +91,12 @@ public:
 		return is_connected( ) && is_in_game( ) && !is_playing_demo( ) && !is_hltv( );
 	}
 
+	/* visuals gate: live or demo playback ( pov + gotv ). killer replay = hltv without a demo = still out */
+	bool is_connected_or_demo( )
+	{
+		return is_connected( ) && is_in_game( ) && ( is_playing_demo( ) || !is_hltv( ) );
+	}
+
 	void* get_bsp_tree_query( )
 	{
 		return g_virtual.call< void* >( this, 43 );

@@ -312,7 +312,7 @@ void __fastcall n_detoured_functions::draw_model_execute( void* ecx, void* edx, 
 
 	if ( ( !enemy_chams && !local_chams ) || !context || !custom_bone_to_world || !info.model ||
 	     ( info.flags & studio_depth_pass_flags ) || g_ctx.m_is_glow_being_drawn || !g_ctx.m_local ||
-	     !g_interfaces.m_engine_client->is_connected_safe( ) )
+	     !g_interfaces.m_engine_client->is_connected_or_demo( ) )
 		return original( ecx, edx, context, state, info, custom_bone_to_world );
 
 	const char* const model_name = info.model->m_name;

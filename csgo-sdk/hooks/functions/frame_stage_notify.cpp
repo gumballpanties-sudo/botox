@@ -59,7 +59,7 @@ void __fastcall n_detoured_functions::frame_stage_notify( void* ecx, void* edx, 
 		g_server_browser.on_frame( );
 	}
 
-	if ( !g_interfaces.m_engine_client->is_connected_safe( ) ) {
+	if ( !g_interfaces.m_engine_client->is_connected_or_demo( ) ) {
 		/* killer replay rebuilds the entity list and create_move doesn't tick: drop the dangling m_local */
 		g_ctx.m_local = nullptr;
 
@@ -71,6 +71,13 @@ void __fastcall n_detoured_functions::frame_stage_notify( void* ecx, void* edx, 
 	g_ctx.m_local = g_interfaces.m_client_entity_list->get< c_base_entity >( g_interfaces.m_engine_client->get_local_player( ) );
 	if ( !g_ctx.m_local )
 		return original( ecx, edx, stage );
+
+	/* demo: create_move never ticks, so m_cmd may never be set. zeroed cmd = tick 0 = aim/input code stays off */
+	const bool demo = g_interfaces.m_engine_client->is_playing_demo( );
+	if ( demo && !g_ctx.m_cmd ) {
+		static c_user_cmd demo_cmd{ };
+		g_ctx.m_cmd = &demo_cmd;
+	}
 
 	{
 		PERF_ZONE( zone_frame_stage );
@@ -85,7 +92,7 @@ void __fastcall n_detoured_functions::frame_stage_notify( void* ecx, void* edx, 
 		g_overlays.on_frame_stage_notify( stage );
 	}
 
-	if ( stage == e_client_frame_stage::start )
+	if ( stage == e_client_frame_stage::start && !demo )
 		g_edgebug.frame_start( );
 
 	g_aimbot.camlock_frame( stage );
@@ -109,14 +116,17 @@ void __fastcall n_detoured_functions::frame_stage_notify( void* ecx, void* edx, 
 	if ( stage == net_update_end ) {
 		g_ctx.m_local_net_air = !( g_ctx.m_local->get_flags( ) & fl_onground );
 
-		for ( auto events = g_interfaces.m_client_state->m_events; events; events = events->m_next ) {
-			if ( events->m_class_id )
-				break;
+		/* demo keeps its own event timing */
+		if ( !demo ) {
+			for ( auto events = g_interfaces.m_client_state->m_events; events; events = events->m_next ) {
+				if ( events->m_class_id )
+					break;
 
-			events->m_fire_delay = 0.f;
+				events->m_fire_delay = 0.f;
+			}
+
+			g_interfaces.m_engine_client->fire_events( );
 		}
-
-		g_interfaces.m_engine_client->fire_events( );
 
 		[ & ]( ) {
 #ifdef _DEBUG

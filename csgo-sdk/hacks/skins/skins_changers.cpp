@@ -1116,7 +1116,7 @@ void n_skins::impl_t::stattrak_color( )
 	c_color color{ };
 	bool custom = false;
 
-	c_base_entity* const local  = g_interfaces.m_engine_client->is_connected_safe( )
+	c_base_entity* const local  = g_interfaces.m_engine_client->is_connected_or_demo( )
 	                                  ? g_interfaces.m_client_entity_list->get< c_base_entity >( g_interfaces.m_engine_client->get_local_player( ) )
 	                                  : nullptr;
 	c_base_entity* const weapon = local && local->is_alive( ) ? g_interfaces.m_client_entity_list->get< c_base_entity >( local->get_active_weapon_handle( ) )
