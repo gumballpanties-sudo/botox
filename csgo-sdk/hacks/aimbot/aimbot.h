@@ -20,6 +20,11 @@ namespace n_aimbot
 
 		bool zeusbug_busy( ) const { return m_zb_select != 0; }
 
+		/* grimv5 knife_assist: knife out + rear stab in reach = silent aim at them + secondary attack. after every movement feature */
+		void run_backstab( );
+
+		bool backstab_busy( ) const { return m_bs_hit; }
+
 		void rcs_track( );
 
 		/* outside the alive gate ("off" edge must go out while dead), called from create_move_proxy */
@@ -47,6 +52,9 @@ namespace n_aimbot
 		float m_shot_pitch = 0.f, m_shot_yaw = 0.f;
 		bool m_shot_view_valid = false;
 		bool m_shot_is_aim     = false;
+
+		/* this cmd stabs. cleared each cmd in create_move ( dead = run_backstab never runs ) */
+		bool m_bs_hit = false;
 
 	private:
 		bool m_ns_sent_on    = false;

@@ -332,6 +332,7 @@ void __stdcall create_move( int sequence_number, float input_sample_frametime, b
 
 	g_aimbot.m_shot_view_valid = false;
 	g_aimbot.m_shot_is_aim     = false;
+	g_aimbot.m_bs_hit          = false;
 
 	const auto local       = g_interfaces.m_client_entity_list->get< c_base_entity >( g_interfaces.m_engine_client->get_local_player( ) );
 	const auto net_channel = g_interfaces.m_client_state->m_net_channel;
@@ -515,6 +516,9 @@ void __stdcall create_move( int sequence_number, float input_sample_frametime, b
 			g_wall_climb.check_stomp( cmd );
 			g_movement.auto_align_sent( cmd );
 		}
+
+		/* last: judged on the cmd every movement feature is done with */
+		g_aimbot.run_backstab( );
 
 		g_movement_recorder.on_create_move( cmd );
 

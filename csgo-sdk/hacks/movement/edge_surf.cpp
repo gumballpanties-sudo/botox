@@ -330,7 +330,9 @@ bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held )
 	}
 	const bool debug   = GET_VARIABLE( g_variables.m_debug_log, bool );
 	const float pin    = g_prediction.get_engine_target_predict_z_velocity( );
-	const bool pin_now = std::fabsf( start.m_velocity.m_z - pin ) < 1e-3f;
+	/* our own proven prop pin may END a hair off the pin's vz ( n_es::k_vz_near ): a pin START here too, the core rides it */
+	const bool near_ok = s_mem.sent_pin && s_mem.cmd == cmd->m_command_number - 1 && s_mem.face.prop;
+	const bool pin_now = std::fabsf( start.m_velocity.m_z - pin ) < ( near_ok ? n_es::k_vz_near : 1e-3f );
 	/* eb key alone: a fresh pin START ( an edgebug just ended, its plan spent ) or our chain, nothing else. the guide: any fall with no eb / edge catch /
 	   edge skip plan live ( eb yields to those too ), except where edgesurf on eb rides: a pinned START, then that chain until it lets go ( the lift ) */
 	static int s_pin_cmd = -1;
@@ -382,6 +384,8 @@ bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held )
 	in.takeover = !key && !eb_guide;
 	in.eb_guide = eb_guide;
 	in.avoid_loss = GET_VARIABLE( g_variables.m_edge_surf_avoid_loss, bool ) && !in.takeover;
+	in.stance     = GET_VARIABLE( g_variables.m_edge_surf_auto_crouch, bool );
+	in.duck_key   = ( cmd->m_buttons & in_duck ) != 0;
 	{
 		/* your keys before auto strafe rewrote the move */
 		const float a = deg2rad( cmd->m_view_point.m_y ), f = g_movement.m_user_forward_move_raw, sm = g_movement.m_user_side_move_raw;
@@ -447,7 +451,8 @@ bool edge_surf_eb_end( bool& lift )
 	const float pin  = g_prediction.get_engine_target_predict_z_velocity( );
 	if ( ( local->get_flags( ) & fl_onground ) || std::fabsf( v.m_z - pin ) >= 1e-3f )
 		return false;
-	if ( local->get_flags( ) & fl_ducking )
+	/* auto crouch off: no air duck lift to plan for */
+	if ( ( local->get_flags( ) & fl_ducking ) || !GET_VARIABLE( g_variables.m_edge_surf_auto_crouch, bool ) )
 		return true;
 	es_world_t w( local );
 	w.dt  = g_interfaces.m_global_vars_base->m_interval_per_tick;

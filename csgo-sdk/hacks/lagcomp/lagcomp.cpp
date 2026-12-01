@@ -185,11 +185,21 @@ int n_lagcomp::impl_t::push_ticks( )
 	}
 }
 
+bool n_lagcomp::impl_t::foot_yaw( c_base_entity* player, float& yaw )
+{
+	if ( !player )
+		return false;
+
+	yaw = player->get_abs_angles( ).m_y;
+	return std::isfinite( yaw );
+}
+
 void n_lagcomp::impl_t::on_frame_stage_notify( )
 {
 	bool build = true;
 	if ( GET_VARIABLE( g_variables.m_performance, bool ) &&GET_VARIABLE( g_variables.m_performance_skip_unused_records, bool ) )
 		build = GET_VARIABLE( g_variables.m_backtrack_enable, bool ) || GET_VARIABLE( g_variables.m_players_backtrack_trail, bool ) ||
+		        GET_VARIABLE( g_variables.m_backstab, bool ) ||
 		        ( GET_VARIABLE( g_variables.m_triggerbot, bool ) && [ ] {
 			        const auto& on = GET_VARIABLE( g_variables.m_triggerbot_backtrack, std::vector< bool > );
 			        return std::find( on.begin( ), on.end( ), true ) != on.end( );
@@ -248,6 +258,12 @@ void n_lagcomp::impl_t::on_frame_stage_notify( )
 		new_record.m_sim_time = entity->get_simulation_time( );
 		new_record.m_valid    = usable( entity, new_record.m_sim_time );
 		new_record.m_vec_origin = entity->get_origin( );
+		new_record.m_handle     = entity->get_ref_ehandle( );
+		foot_yaw( entity, new_record.m_foot_yaw );
+		if ( const auto collide = entity->get_collideable( ) ) {
+			new_record.m_mins = collide->get_obb_mins( );
+			new_record.m_maxs = collide->get_obb_maxs( );
+		}
 
 		if ( const auto& previous = record_list[ previous_slot ];
 		     previous.m_player == index && previous.m_sim_time > 0.f &&

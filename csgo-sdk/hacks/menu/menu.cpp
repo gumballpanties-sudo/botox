@@ -1484,6 +1484,9 @@ void n_menu::impl_t::tab_aimbot( )
 		ImGui::Checkbox( "zeus bug", &GET_VARIABLE( g_variables.m_zeusbug, bool ) );
 		ImGui::Keybind( "zeus bug key", &GET_VARIABLE( g_variables.m_zeusbug_key, key_bind_t ) );
 		ImGui::Checkbox( "zeus bug swap back", &GET_VARIABLE( g_variables.m_zeusbug_swapback, bool ) );
+
+		ImGui::Checkbox( "backstab assist", &GET_VARIABLE( g_variables.m_backstab, bool ) );
+		ImGui::Keybind( "backstab assist key", &GET_VARIABLE( g_variables.m_backstab_key, key_bind_t ) );
 	}
 	menu_group_end( );
 

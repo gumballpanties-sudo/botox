@@ -38,7 +38,15 @@ namespace n_lagcomp
 			c_vector m_vec_origin{ };
 
 			matrix3x4_t m_matrix[ 128 ]{ };
+
+			/* backstab assist: who the record is of, their foot yaw, their box */
+			unsigned int m_handle = 0;
+			float m_foot_yaw      = 0.f;
+			c_vector m_mins{ }, m_maxs{ };
 		};
+
+		/* foot yaw = abs yaw ( csgo_playeranimstate.cpp:348 sets it client + server ), the server's backstab cone reads it, not eye yaw */
+		static bool foot_yaw( c_base_entity* player, float& yaw );
 
 		std::array< int, 65 > m_record_location{ };
 		std::array< record_t*, 65 > m_records{ };

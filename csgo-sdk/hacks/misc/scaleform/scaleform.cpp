@@ -1095,6 +1095,19 @@ static c_color hsv_transform( const c_color& input, const float saturation_scale
 	                static_cast< int >( linear_to_srgb( out[ 2 ] ) * 255.f ), static_cast< int >( input[ 3 ] ) );
 }
 
+/* rainbow hud colour = movement trail's sine wheel. each colour is new js source text, so the phase snaps
+   to a grid: panorama only ever sees k_rainbow_steps of them */
+static constexpr int k_rainbow_steps = 240;
+
+static c_color hud_rainbow( const float time, const float speed, const int alpha )
+{
+	const float turns  = time * speed / 6.2831853f;
+	const float t      = floorf( ( turns - floorf( turns ) ) * k_rainbow_steps ) * ( 6.2831853f / k_rainbow_steps );
+	const auto channel = [ & ]( const float phase ) { return static_cast< int >( ( sinf( t + phase ) + 1.f ) * 0.5f * 255.f ); };
+
+	return c_color( channel( 0.f ), channel( 2.0943952f ), channel( 4.1887903f ), alpha );
+}
+
 // CCSGO_HudRadar::Show: #D3E798 at cl_hud_color 0, else GetBGHudTextColor( 0.5 bright, 0.85 sat ) = hsv-transform( c, 0, 0.85, 0.5 )
 static c_color radar_location_wash( const bool custom, const c_color& chosen )
 {
@@ -1341,6 +1354,7 @@ try {
 
 static bool s_icon_wash_written = false;
 static bool s_hud_additive      = false; // hud color on + additive, set by hud_color( )
+static c_color s_hud_chosen;             // colour hud_color( ) painted last ( rainbow moves it ), pips follow
 static constexpr const char* k_additive_blend = "'SRGBadditive'";
 
 static void apply_weapon_icon_color( )
@@ -1448,15 +1462,21 @@ void n_scaleform::impl_t::hud_color( )
 			return;
 	}
 
-	const unsigned int wanted = GET_VARIABLE( g_variables.m_panorama_hud_color_value, c_color ).get_u32( );
-	const float now           = g_interfaces.m_global_vars_base ? g_interfaces.m_global_vars_base->m_real_time : 0.f;
+	const float now    = g_interfaces.m_global_vars_base ? g_interfaces.m_global_vars_base->m_real_time : 0.f;
+	const bool rainbow = enabled && GET_VARIABLE( g_variables.m_panorama_hud_color_rainbow, bool );
 
-	if ( enabled && applied && applied_to == wanted && applied_moi == moi && applied_add == additive && now - last_reapply < 1.f )
+	c_color chosen = GET_VARIABLE( g_variables.m_panorama_hud_color_value, c_color );
+	if ( rainbow )
+		chosen = hud_rainbow( now, GET_VARIABLE( g_variables.m_panorama_hud_color_rainbow_speed, float ), static_cast< int >( chosen[ 3 ] ) );
+
+	const unsigned int wanted = chosen.get_u32( );
+	const bool same           = applied_to == wanted && applied_moi == moi && applied_add == additive;
+
+	// same = 1 s heartbeat. rainbow steps = 20 script runs a second at most
+	if ( enabled && applied && now - last_reapply < ( same ? 1.f : rainbow ? 0.05f : 0.f ) )
 		return;
 
 	last_reapply = now;
-
-	const c_color chosen = GET_VARIABLE( g_variables.m_panorama_hud_color_value, c_color );
 
 	/* off = null every write, never the stock hex: inline outranks the state rules (--selected icon white,
 	   hud-HA--critical red), so a painted stock value froze them until the panel died */
@@ -1473,6 +1493,7 @@ void n_scaleform::impl_t::hud_color( )
 	run_on( m_hud_color_root, js.c_str( ) );
 
 	s_hud_additive = additive;
+	s_hud_chosen   = chosen;
 	m_icon_wash    = enabled ? panorama_hex( hsv_transform( chosen, 0.96f, 0.18f ) ) : std::string( );
 	apply_weapon_icon_color( );
 
@@ -1505,7 +1526,7 @@ void n_scaleform::impl_t::ammo_pip_color( )
 
 	c_color chosen;
 	if ( GET_VARIABLE( g_variables.m_panorama_hud_color, bool ) && !g_ctx.m_eject_restoring ) {
-		chosen = GET_VARIABLE( g_variables.m_panorama_hud_color_value, c_color );
+		chosen = s_hud_chosen;
 	} else {
 		c_cconvar* hud_color_convar = g_convars[ HASH_BT( "cl_hud_color" ) ];
 

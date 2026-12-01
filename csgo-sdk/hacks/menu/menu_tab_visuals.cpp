@@ -2622,6 +2622,11 @@ void n_menu::impl_t::tab_visuals( )
 						                   color_picker_alpha_flags );
 
 						ImGui::Checkbox( "additive##hud color", &GET_VARIABLE( g_variables.m_panorama_hud_color_additive, bool ) );
+
+						ImGui::Checkbox( "rainbow##hud color", &GET_VARIABLE( g_variables.m_panorama_hud_color_rainbow, bool ) );
+						if ( GET_VARIABLE( g_variables.m_panorama_hud_color_rainbow, bool ) )
+							ImGui::SliderFloat( "rainbow speed##hud color", &GET_VARIABLE( g_variables.m_panorama_hud_color_rainbow_speed, float ),
+							                    0.1f, 3.f, "%.2f" );
 					},
 					ImVec2( 220.f, -1.f ) );
 			}

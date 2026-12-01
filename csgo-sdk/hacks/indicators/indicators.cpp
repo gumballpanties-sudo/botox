@@ -2288,6 +2288,10 @@ void n_indicators::impl_t::keybind_indicators( )
 	     key_indicators[ e_keybind_indicators::key_zb ] )
 		add_hit( label_zb, g_aimbot.zeusbug_busy( ), g_input.check_input( &GET_VARIABLE( g_variables.m_zeusbug_key, key_bind_t ) ) );
 
+	if ( GET_VARIABLE( g_variables.m_backstab, bool ) && key_indicators.size( ) > e_keybind_indicators::key_bs &&
+	     key_indicators[ e_keybind_indicators::key_bs ] )
+		add_hit( label_bs, g_aimbot.backstab_busy( ), g_input.check_input( &GET_VARIABLE( g_variables.m_backstab_key, key_bind_t ) ) );
+
 	add_plain( GET_VARIABLE( g_variables.m_air_freeze, bool ), key_az, label_az, g_variables.m_air_freeze_key );
 
 	float fs              = 0.f;

@@ -2019,6 +2019,9 @@ void n_menu::impl_t::tab_misc( )
 						ImGui::SliderInt( "rows##lyrics", &GET_VARIABLE( g_variables.m_media_player_lyrics_rows, int ), 1, 9, "%d", ImGuiSliderFlags_AlwaysClamp );
 						ImGui::SliderFloat( "offset##lyrics", &GET_VARIABLE( g_variables.m_media_player_lyrics_offset, float ), -3000.f, 3000.f, "%.0f ms",
 						                    ImGuiSliderFlags_AlwaysClamp );
+						ImGui::Checkbox( "youtube subtitles fallback", &GET_VARIABLE( g_variables.m_media_player_lyrics_youtube, bool ) );
+						if ( GET_VARIABLE( g_variables.m_media_player_lyrics_youtube, bool ) )
+							ImGui::Checkbox( "allow auto generated##lyrics", &GET_VARIABLE( g_variables.m_media_player_lyrics_youtube_auto, bool ) );
 					}
 
 					ImGui::Checkbox( "precise time", &GET_VARIABLE( g_variables.m_media_player_time, bool ) );

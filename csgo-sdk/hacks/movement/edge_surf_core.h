@@ -13,8 +13,17 @@ namespace n_es
 	constexpr float k_duck_crop = 0.34f;
 	constexpr float k_wish_max  = 450.f;
 	constexpr float k_ztol      = 0.06f; /* pin END over top + eps: vphysics tops read up to 1/32 out */
+	/* a prop top's hit normal can sit a hair off vertical ( vphysics swept GJK, per convex piece + travel direction ): ClipVelocity then leaves
+	   vz = your along speed * that tilt, the fall still stops at the top. log 12-01 nuke roof trim 2313 piece x 1040..1136 from y -800: END
+	   airborne on top + 1/32 at vz -6.2429 ( 45.8 u/s along, tilt 1.56e-4 ), every arrival read pin=0 and the catch was never sent. real prop
+	   lab ( es_lab_prop ): that piece 7 / 48 caught on the exact test, the next piece of the same trim 47 / 48 */
+	constexpr float k_vz_near = 0.25f;
 	constexpr float k_rad       = 57.2957795f;
 	constexpr int k_cand        = 10;
+	/* a sideways probe hull is this tall, never flat: a zero height box swept at a prop ( vphysics swept GJK, a degenerate box ) hits with the
+	   normal 0 0 0 and no plane. real prop lab: flat = n 0 0 0 d -0.03, 0.001 tall = n 1 0 0 d 1080. over a prop top the sweep in from
+	   outside never read the face you leave over ( nuke curb 4163: over it by 3 = only the far face 37u in ), face_at read garbage there */
+	constexpr float k_probe_h = 0.0625f;
 	/* act W: your keys END this many crossing ticks out at least ( the guide's own ticks after them ). lab 11-29 keys grid: 3 / 4 same caught, less kept */
 	constexpr int k_keys_kc = 2;
 
@@ -82,9 +91,14 @@ namespace n_es
 		return a.n.x * b.n.x + a.n.y * b.n.y > 0.99999f && fabsf( a.d - b.d ) < 0.04f && fabsf( a.top - b.top ) < 0.04f;
 	}
 	/* one ledge read twice: a brush read is exact, else the outer vphysics read ( every read sits at or under the real plane ) */
+	/* a vphysics TOP: its edge is the outer plane read, brush or prop ( reads never sit past the real plane ). nuke trim 2723 x -96.01 on brush
+	   291 x -96: off the brush plane the park sat 0.0095 over the lip, a crossing under 2u grounded there ( log 12-01 pm: land -90.505 ) */
 	inline void absorb( edge_t& o, const edge_t& e )
 	{
-		if ( e.brush && !o.brush ) {
+		if ( o.vtop || e.vtop ) {
+			o.d   = std::max( o.d, e.d );
+			o.top = std::max( o.top, e.top );
+		} else if ( e.brush && !o.brush ) {
 			o.d   = e.d;
 			o.top = e.top;
 		} else if ( !o.brush && !e.brush ) {
@@ -345,8 +359,13 @@ namespace n_es
 		/* grounded under the top = fell past it onto a floor beside the ledge ( a low floor inside one fall step ): a miss, not a landing on it */
 		if ( r.ground )
 			return r.o.z < e.top - 0.5f ? k_miss : k_over;
-		if ( fabsf( r.v.z - w.pin ) < 1e-3f && fabsf( r.o.z - ( e.top + k_eps ) ) < k_ztol && ( r.v.x != 0.f || r.v.y != 0.f || vxy0 == 0.f ) )
+		if ( fabsf( r.v.z - w.pin ) < ( e.prop ? k_vz_near : 1e-3f ) && fabsf( r.o.z - ( e.top + k_eps ) ) < k_ztol && ( r.v.x != 0.f || r.v.y != 0.f || vxy0 == 0.f ) )
 			return k_pin;
+		/* feet under the top = fell past it, whatever the plane says: a prop face can sit inside the brush plane read for it ( nuke roof trim 2313
+		   y -792.01 on brush 5987 y -792: an END 0.005 "over" by the plane was a miss, the bisection closed on the wrong edge and lost the
+		   narrow late f0 windows. real prop lab: roof side ducked 37 -> 43 / 43 ) */
+		if ( r.o.z < e.top )
+			return k_miss;
 		return gap( e, r.o, h ) < 0.f ? k_over : k_miss;
 	}
 	inline float speed_xy( const v3& v ) { return sqrtf( v.x * v.x + v.y * v.y ); }
@@ -582,7 +601,7 @@ namespace n_es
 		const float ext = std::min( f.n.x * h.mins.x, f.n.x * h.maxs.x ) + std::min( f.n.y * h.mins.y, f.n.y * h.maxs.y );
 		const float s = along( f, p ), r0 = f.d - ext + 2.f, r1 = f.d - ext - 1.f, z = f.top - 0.125f;
 		hit_t t;
-		w.trace( mk( f.n.x * r0 - f.n.y * s, f.n.y * r0 + f.n.x * s, z ), mk( f.n.x * r1 - f.n.y * s, f.n.y * r1 + f.n.x * s, z ), mk( h.mins.x, h.mins.y, 0.f ),
+		w.trace( mk( f.n.x * r0 - f.n.y * s, f.n.y * r0 + f.n.x * s, z ), mk( f.n.x * r1 - f.n.y * s, f.n.y * r1 + f.n.x * s, z ), mk( h.mins.x, h.mins.y, -k_probe_h ),
 		         mk( h.maxs.x, h.maxs.y, 0.f ), t );
 		if ( !t.start_solid && t.frac >= 1.f )
 			return -1;
@@ -685,8 +704,9 @@ namespace n_es
 			const float zp = f.end.z - 1.f;
 			for ( int i = 0; i < nd && n < max_out; ++i ) {
 				hit_t t;
+				/* tall upward: 1u under the top stays clear of a surface exactly 1u under it */
 				w.trace( mk( s.o.x + dirs[ i ].x * range, s.o.y + dirs[ i ].y * range, zp ), mk( s.o.x, s.o.y, zp ), mk( h.mins.x, h.mins.y, 0.f ),
-				         mk( h.maxs.x, h.maxs.y, 0.f ), t );
+				         mk( h.maxs.x, h.maxs.y, k_probe_h ), t );
 				if ( !t.start_solid && t.frac < 1.f && t.n.x * dirs[ i ].x + t.n.y * dirs[ i ].y > 0.5f )
 					face( t, zp - 0.5f );
 			}
@@ -718,6 +738,8 @@ namespace n_es
 		float range = 96.f, reach = 6.f, turn = 0.f;
 		bool takeover = false; /* edgebug's option: only a pin START we never sent ( an eb end ) or our own chain */
 		bool eb_guide = false; /* edgebug's guide: one pin then the drop ( no ride, no lift ), never holds off or brakes ( H / V ) */
+		bool stance   = true;  /* "auto crouch": off = your stance kept ( no U lift, T flip, Q stand up ) */
+		bool duck_key = false; /* your duck key this cmd: stance off flies only while it matches the START stance */
 		/* "avoid speed loss": a pin costing over half your speed sits out unless your keys ( wx, wy: world wish off raw forward / side ) push at it */
 		bool avoid_loss = false;
 		float wx = 0.f, wy = 0.f;
@@ -802,9 +824,16 @@ namespace n_es
 		const st_t s = w.start( );
 		if ( s.ground )
 			new_fall( m );
-		if ( !s.walk || s.ground || s.v.z > w.pin + 1e-3f )
+		/* auto crouch off: every move flies the START stance's duck bit. your key away from it = hands off, the engine takes your key ( else a
+		   let go duck stays held while still ducked ) */
+		if ( !in.stance && in.duck_key != s.duck )
 			return r;
-		const bool riding0 = fabsf( s.v.z - w.pin ) < 1e-3f;
+		/* our own proven prop pin may END a hair off the pin's vz ( k_vz_near ): its START rides like an exact one ( the drop E ). read as a fresh
+		   fall it either returned here or crossed at f0 0: the ledge that just pinned got a miss mark and a 1 tick shove out */
+		const float pin_tol = sent0 && face0.prop ? k_vz_near : 1e-3f;
+		if ( !s.walk || s.ground || s.v.z > w.pin + pin_tol )
+			return r;
+		const bool riding0 = fabsf( s.v.z - w.pin ) < pin_tol;
 		if ( in.takeover && !own0 && !riding0 )
 			return r;
 		const int sims0 = w.used( );
@@ -909,7 +938,7 @@ namespace n_es
 				   FinishDuck, duck speed for this release + that press */
 				int ks   = -1;
 				float fs = 0.f;
-				if ( s.duck && e.k >= 4 && s.o.z - f.top > 9.5f && w.duck_speed >= 5.5f &&
+				if ( in.stance && s.duck && e.k >= 4 && s.o.z - f.top > 9.5f && w.duck_speed >= 5.5f &&
 				     crossing( f.top, s.o.z - 9.f, s.v.z, hst.maxs.z * 0.5f, w.pin, w.dt, ks, fs ) && ks >= 3 && fs >= k_min_frac &&
 				     w.now + static_cast< float >( ks + 2 ) * w.dt >= w.last_duck + w.duck_gap ) {
 					es_guide_t gq = es_guide( e.g - e.hs, e.g, -e.hs, e.cl, vxy, ks, a_st, in.turn, in.reach, e.mine, true, w.dt );
@@ -943,7 +972,7 @@ namespace n_es
 				   ( log 11-28 nuke trim -224: hk 1.83 / 1.49, box phase blocked the flip, every beside arrival pin=0 ) */
 				bool flip_ok = false;
 				/* standing: the ducked crossing comes later ( feet +9 ), T still fits on this stance's last ticks */
-				if ( f.prop && !( box( f ) && e.f0 >= k_min_frac ) && ( e.k >= 3 || !s.duck ) && e.hk <= 2.05f ) {
+				if ( in.stance && f.prop && !( box( f ) && e.f0 >= k_min_frac ) && ( e.k >= 3 || !s.duck ) && e.hk <= 2.05f ) {
 					const hull_t hf = w.hull( !s.duck );
 					int kf          = -1;
 					float ff = 0.f, zf = 0.f;
@@ -960,7 +989,7 @@ namespace n_es
 				}
 				/* dead phase on a box top ( this crossing starts with the feet inside its 1/32 band: the hit is zeroed, no pin, lab box 64 flight 61
 				   f0 -0.0027 parked 16 ticks then fell past ): the other stance crosses on its own phase. ducked with a stand up plan = Q's */
-				if ( box( f ) && e.f0 < k_min_frac && ( e.k >= 3 || !s.duck ) && !e.upq ) {
+				if ( in.stance && box( f ) && e.f0 < k_min_frac && ( e.k >= 3 || !s.duck ) && !e.upq ) {
 					const hull_t hf = w.hull( !s.duck );
 					int kf          = -1;
 					float ff        = 0.f;
@@ -1176,7 +1205,7 @@ namespace n_es
 			   on vphysics tops, 0 pins ) */
 			/* closing 0 first, then 1..3 ulps out ( the drop's freeze steps ): a diagonal pin leaves the hull corner on the plane ( gap -8e-6 ), the
 			   lift there reads over the top. lab 135 deg stand 39 -> 2nd pins */
-			if ( !in.eb_guide && !s.duck && !vphys( f ) ) {
+			if ( in.stance && !in.eb_guide && !s.duck && !vphys( f ) ) {
 				const hull_t hd = w.hull( true );
 				/* a refused duck / no crossing reads the same every j: stop there. steps keep one sim for the drop ( its freeze check ) */
 				for ( int j = 0; j <= 3 && w.sims_left( ) > ( j ? 1 : 0 ); ++j ) {

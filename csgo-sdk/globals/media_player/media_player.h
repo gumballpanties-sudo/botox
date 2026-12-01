@@ -58,12 +58,14 @@ namespace n_media_player
 		// media thread: true = ran one
 		bool run_command( );
 
-		/* synced lyrics from lrclib, fetched on the lyrics thread when the track changes. empty = none / not found */
+		/* synced lyrics from lrclib ( youtube = uploader subtitles when lrclib has none ), fetched on the lyrics thread when the track changes.
+		   empty = none / not found */
 		struct lyric_line_t {
 			double m_start_ms;
 			std::string m_text;
 		};
-		void update_lyrics( bool wanted );
+		// youtube: 0 off, 1 uploader subtitles, 2 + auto captions
+		void update_lyrics( bool wanted, int youtube );
 		// render thread: copies only when the generation moved. returns generation
 		int get_lyrics( std::vector< lyric_line_t >& out, int have_generation );
 

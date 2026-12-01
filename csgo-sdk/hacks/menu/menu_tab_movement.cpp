@@ -669,6 +669,8 @@ void n_menu::impl_t::tab_movement( )
 						ImGui::SliderFloat( "delta strafe##esurfdelta", &GET_VARIABLE( g_variables.m_edge_surf_delta_strafe, float ), 0.f, 15.f, "%.2f" );
 						/* a ledge that would turn / stop over half your speed is skipped unless you strafe into it */
 						ImGui::Checkbox( "avoid speed loss##esurfloss", &GET_VARIABLE( g_variables.m_edge_surf_avoid_loss, bool ) );
+						/* off = edge surf never ducks / unducks for you */
+						ImGui::Checkbox( "auto crouch##esurfcrouch", &GET_VARIABLE( g_variables.m_edge_surf_auto_crouch, bool ) );
 						ImGui::Checkbox( "visualize##esurfviz", &GET_VARIABLE( g_variables.m_edge_surf_visualize, bool ) );
 						ImGui::ColorEdit4( "visualize color##esurfvizcolor", &GET_VARIABLE( g_variables.m_edge_surf_visualize_color, c_color ),
 						                   color_picker_alpha_flags );
@@ -1062,6 +1064,7 @@ void n_menu::impl_t::tab_movement( )
 						ImGui::Label( "practice teleport key" );
 						ImGui::Keybind( "practice tp key", &GET_VARIABLE( g_variables.m_practice_tp_key, key_bind_t ) );
 						ImGui::Checkbox( "show window", &GET_VARIABLE( g_variables.m_practice_window_show, bool ) );
+						ImGui::Checkbox( "sourcemod commands", &GET_VARIABLE( g_variables.m_practice_sourcemod, bool ) );
 					},
 					ImVec2( 220.f, -1.f ) );
 			}
@@ -1116,6 +1119,7 @@ void n_menu::impl_t::tab_movement( )
 						ImGui::SliderFloat( "snap to pixelsurfs##tungsnap", &GET_VARIABLE( g_variables.m_tung_surf_snap, float ), 0.f, 32.f, "%.0f u" );
 						/* a catch / ride needs a move INTO the wall: presses when your keys don't, never when they point away */
 						ImGui::Checkbox( "press into wall##tungpress", &GET_VARIABLE( g_variables.m_tung_surf_press, bool ) );
+						ImGui::Checkbox( "assisted readout##tungreadout", &GET_VARIABLE( g_variables.m_tung_surf_readout, bool ) );
 					},
 					ImVec2( 220.f, -1.f ) );
 			}
@@ -1601,7 +1605,7 @@ void n_menu::impl_t::tab_movement( )
 					                       { "edgebug", "pixelsurf", "edgejump", "longjump", "delayhop", "minijump", "jumpbug", "texturebug",
 					                         "airstuck", "wallclimb", "autostrafe", "ps assist", "fireman", "ladder bug", "ladder glide",
 					                         "freelook climb", "fast ladder", "one hop", "auto crouch", "auto bounce", "tung surf", "edge skip", "half sideways",
-					                         "zeus bug", "air freeze", "edge surf", "edge catch", "air align" },
+					                         "zeus bug", "air freeze", "edge surf", "edge catch", "air align", "backstab" },
 					                       GET_VARIABLE( g_variables.m_key_indicators, std::vector< bool > ).size( ) );
 
 						/* per-bind label override; empty = stock label (hint). buffer 16 = 15 chars keeps the

@@ -479,7 +479,10 @@ static unsigned long __stdcall lyrics_thread( void* )
 	LI_FN( SetThreadPriority )( LI_FN( GetCurrentThread )( ), THREAD_PRIORITY_BELOW_NORMAL );
 
 	while ( !g_ctx.m_unloading ) {
-		g_media_player.update_lyrics( GET_VARIABLE( g_variables.m_media_player, bool ) && GET_VARIABLE( g_variables.m_media_player_lyrics, bool ) );
+		g_media_player.update_lyrics( GET_VARIABLE( g_variables.m_media_player, bool ) && GET_VARIABLE( g_variables.m_media_player_lyrics, bool ),
+		                              GET_VARIABLE( g_variables.m_media_player_lyrics_youtube, bool )
+		                                  ? 1 + GET_VARIABLE( g_variables.m_media_player_lyrics_youtube_auto, bool )
+		                                  : 0 );
 		std::this_thread::sleep_for( std::chrono::milliseconds( 250 ) );
 	}
 

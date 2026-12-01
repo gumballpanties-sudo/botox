@@ -3886,8 +3886,14 @@ namespace {
 		c_vector to{ };
 		bool sv_done = false;
 		float yaw = 0.f, len = 0.f;
+		bool soft = false;
 	};
 	tung_snap_t s_tung[ 128 ];
+
+	/* standing wish 250 pushes the hull ~2x deeper into the wall a tick than ducked ( 85 ): the first bump meets the wall face, not the
+	   seam top, and the pin drops on tick 2. same yaw, length capped here = a ducked push. lab ( tung_lab nuke + mirage ): standing
+	   catches 15.7 -> 30.9 % of falls, ducked 36.4 -> 39.4 %, 0 false */
+	constexpr float k_tung_soft = 85.f;
 
 	struct tung_plane_t {
 		float p = 0.f, d = 0.f;
@@ -3963,6 +3969,11 @@ namespace {
 		return starts_on_surf_pin( ) && s_cmd_start.vel.length_2d( ) < 1.f;
 	}
 }
+
+/* last cmd tung changed to catch a surf ( snap / stance flip / press ): the ps detection reads it for the assisted readout row */
+int g_tung_assist_cmd = -1;
+static float s_tung_assist_z = 0.f, s_tung_assist_from = 0.f;
+static bool s_tung_assist_duck = false;
 
 void tung_surf_apply_sv( c_move_data* mv )
 {
@@ -4171,6 +4182,20 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 	const auto stuck  = [ & ]( ) { return pin_vz( ) && g_ctx.m_local->get_velocity( ).length_2d( ) < 1.f; };
 	const int frame = g_interfaces.m_prediction->m_commands_predicted - 1;
 	g_prediction.restore_entity_to_predicted_frame( frame );
+	/* every sim on the engine's leaf list: bounds = the previous move's final m_flMaxSpeed ( real cmd after a restore ). 0 bounds
+	   proved snaps the engine then dropped ( tung_lab: 142 ducked / 163 standing nuke catches = teleport, no ride ) */
+	float tung_bounds      = g_prediction.m_real_max_speed;
+	const auto tung_sim    = [ & ]( ) {
+		g_prediction.m_bounds_max_speed = tung_bounds;
+		g_prediction.begin( g_ctx.m_local, cmd );
+		g_prediction.end( g_ctx.m_local );
+		tung_bounds                     = g_prediction.m_last_max_speed;
+		g_prediction.m_bounds_max_speed = 0.f;
+	};
+	const auto tung_restore = [ & ]( ) {
+		g_prediction.restore_entity_to_predicted_frame( frame );
+		tung_bounds = g_prediction.m_real_max_speed;
+	};
 	const int base = g_ctx.m_local->get_tick_base( );
 	auto& slot     = s_tung[ cmd->m_command_number & 127 ];
 	slot.cmd       = -1;
@@ -4200,6 +4225,16 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 		cmd->m_side_move    = -std::sinf( r ) * len;
 	};
 	const auto commit_press = [ & ]( ) { commit_move( press_yaw, 450.f ); };
+	/* same direction, length k_tung_soft. false = already that short */
+	const auto soften = [ & ]( ) {
+		const float l = std::sqrt( cmd->m_forward_move * cmd->m_forward_move + cmd->m_side_move * cmd->m_side_move );
+		if ( l <= k_tung_soft )
+			return false;
+		cmd->m_forward_move *= k_tung_soft / l;
+		cmd->m_side_move *= k_tung_soft / l;
+		return true;
+	};
+	bool settle_soft  = false;
 	const c_vector nu = nlen > 0.01f ? c_vector( n.m_x / nlen, n.m_y / nlen, 0.f ) : c_vector( 0.f, 0.f, 0.f );
 
 	{
@@ -4230,13 +4265,12 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 		int r = 0;
 		for ( int k = 0; k <= ride_max && !budget.expired( ); k++ ) {
 			g_ctx.m_local->get_tick_base( ) = base + k;
-			g_prediction.begin( g_ctx.m_local, cmd );
-			g_prediction.end( g_ctx.m_local );
+			tung_sim( );
 			if ( !pinned( ) || g_ctx.m_local->get_duck_amount( ) != a0 )
 				break;
 			r += k > 0;
 		}
-		g_prediction.restore_entity_to_predicted_frame( frame );
+		tung_restore( );
 		return r;
 	};
 	/* settle = already on a surf the horizon sees end: search pull / lower plane re-catches for a longer ride */
@@ -4282,6 +4316,23 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 		if ( press && now != held )
 			botox_dbg_log( "TUNG: hold %s fwd=%.0f side=%.0f away=%.2f", now ? "press" : "keys", cmd->m_forward_move, cmd->m_side_move, away );
 		held = now;
+		/* full keys cut the ride short ( standing ): the same keys at ducked strength, kept if they ride longer */
+		static bool soft_held = false;
+		if ( base_ride < ride_max && !budget.expired( ) ) {
+			const float f = cmd->m_forward_move, s = cmd->m_side_move;
+			if ( soften( ) ) {
+				if ( const int r = ride_of( ); r > base_ride ) {
+					base_ride   = r;
+					settle_soft = true;
+				} else {
+					cmd->m_forward_move = f;
+					cmd->m_side_move    = s;
+				}
+			}
+		}
+		if ( settle_soft != soft_held )
+			botox_dbg_log( "TUNG: hold %s ride=%d/%d duck=%.0f", settle_soft ? "soft" : "full", base_ride, ride_max, a0 );
+		soft_held = settle_soft;
 		if ( base_ride >= ride_max || budget.expired( ) )
 			return;
 		settle       = true;
@@ -4294,15 +4345,14 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 		int run = 0, found = -1;
 		for ( int z = 0; z <= n_tick::ticks( 8 ) && found < 0; z++ ) {
 			g_ctx.m_local->get_tick_base( ) = base + z;
-			g_prediction.begin( g_ctx.m_local, cmd );
-			g_prediction.end( g_ctx.m_local );
+			tung_sim( );
 			if ( g_ctx.m_local->get_flags( ) & fl_onground )
 				break;
 			run = pinned( ) ? run + 1 : 0;
 			if ( run == 2 )
 				found = z - 1;
 		}
-		g_prediction.restore_entity_to_predicted_frame( frame );
+		tung_restore( );
 		static int s_yield_cn = -1;
 		if ( found >= 0 ) {
 			if ( s_yield_cn != cn - 1 )
@@ -4314,17 +4364,16 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 
 	if ( const auto& prev = s_tung[ ( cn - 1 ) & 127 ]; !settle && prev.cmd == cn - 1 ) {
 		bool ok = false;
-		const bool can = GET_VARIABLE( g_variables.m_tung_surf_press, bool ) && prev.len > 0.01f && away <= 0.5f;
+		const bool can = ( GET_VARIABLE( g_variables.m_tung_surf_press, bool ) || prev.soft ) && prev.len > 0.01f && away <= 0.5f;
 		if ( can ) {
 			set_move_toward_yaw( cmd, prev.yaw, prev.len );
 			ok = true;
 			for ( int k = 0; k < 2 && ok; k++ ) {
 				g_ctx.m_local->get_tick_base( ) = base + k;
-				g_prediction.begin( g_ctx.m_local, cmd );
-				g_prediction.end( g_ctx.m_local );
+				tung_sim( );
 				ok = pinned( );
 			}
-			g_prediction.restore_entity_to_predicted_frame( frame );
+			tung_restore( );
 			cmd->m_forward_move = live_fwd;
 			cmd->m_side_move    = live_side;
 		}
@@ -4339,6 +4388,8 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 
 	const bool pressing = settle ? settle_press : press && away >= -0.3f;
 	use_press( pressing );
+	if ( settle_soft )
+		soften( );
 
 	const float fall     = std::max( 0.f, -( v0.m_z + pin ) * n_tick::engine_interval( ) );
 	const float snap     = std::clamp( GET_VARIABLE( g_variables.m_tung_surf_snap, float ), 0.f, 32.f );
@@ -4365,13 +4416,14 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 			use_press( false );
 			if ( pressing )
 				commit_press( );
+			if ( settle_soft )
+				soften( );
 			if ( st ) {
 				s_stance       = stance;
 				s_stance_grace = 1;
 			}
 		};
-		g_prediction.begin( g_ctx.m_local, cmd );
-		g_prediction.end( g_ctx.m_local );
+		tung_sim( );
 		const c_vector e    = g_ctx.m_local->get_abs_origin( );
 		const c_vector ve   = g_ctx.m_local->get_velocity( );
 		/* settle: the ride holds z, plane math needs the free fall end so a re-catch start falls into p + eps/2 */
@@ -4384,7 +4436,7 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 		const bool nat_slant = nat_pin && tung_slant_touch( e );
 		if ( st )
 			flip_took = e_duck == ( stance != 0 ) ? 1 : 0;
-		g_prediction.restore_entity_to_predicted_frame( frame );
+		tung_restore( );
 		if ( !st )
 			z_nat0 = z_nat;
 		if ( nat_land ) {
@@ -4402,8 +4454,13 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 				return;
 			}
 			take( );
-			if ( pressing || st )
+			if ( pressing || st ) {
+				g_tung_assist_cmd  = cmd->m_command_number;
+				s_tung_assist_z    = z_nat;
+				s_tung_assist_from = o0.m_z;
+				s_tung_assist_duck = stance != 0;
 				botox_dbg_log( "TUNG: catch by %s z=%.3f vz=%.2f", st ? ( stance ? "duck" : "stand" ) : "press", o0.m_z, v0.m_z );
+			}
 			return;
 		}
 		if ( !settled ) {
@@ -4474,8 +4531,9 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 			}
 			return false;
 		};
-		/* tiers learned / lip / crossed / rest. a lip is real geometry: nearest first, no grid guess. pulls only on
-		   learned / lip ( blank planes never needed one, log snaps pull=0 ). rest = blind, capped 8 tries */
+		/* tiers learned / lip / crossed / rest. a lip is real geometry: nearest first, no grid guess. pulls on learned / lip / crossed:
+		   a fresh flush seam is crossed tier and z-only almost never pins it ( hull rests ~1/32 off the face ), the ulp pull does
+		   ( tung_lab nuke: crossed z-only 0.3 % of falls ducked, + pull 36 % ). rest = blind, z-only, capped 8 tries */
 		const auto rank_of = [ & ]( const float p, const bool lip ) {
 			const int tier = learned_at( p ) ? 0 : lip ? 1 : outside( p ) == 0.f ? 2 : 3;
 			return tier * 1e6 + ( tier == 1 ? 0 : tung_grid_rank( p ) ) * 1e4 + static_cast< double >( outside( p ) );
@@ -4490,7 +4548,7 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 			const double r  = here ? -1.0 : rank_of( planes[ i ], lip );
 			learned += r < 1e6;
 			lips[ st ] += lip;
-			for ( int pull = here ? 1 : 0; pull < ( r < 2e6 && nlen > 0.01f && col ? 2 : 1 ); pull++ )
+			for ( int pull = here ? 1 : 0; pull < ( r < 3e6 && nlen > 0.01f && col ? 2 : 1 ); pull++ )
 				cands[ n_c++ ] = { planes[ i ], pull, lip, pull && !settle ? 2.5e6 + r * 1e-3 : r };
 		}
 		n_cand[ st ] = n_c;
@@ -4547,29 +4605,48 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 			rest_tried += rest;
 			pulls += pull;
 			slot    = { cmd->m_command_number, base, o0, to, false, pressing ? press_yaw : rad2deg( std::atan2f( wy, wx ) ), pressing ? 450.f : wlen };
-			int bad = -1, ride = 2;
-			for ( int k = 0; k < 3 && bad < 0; k++ ) {
-				g_ctx.m_local->get_tick_base( ) = base + k;
-				g_prediction.begin( g_ctx.m_local, cmd );
-				g_prediction.end( g_ctx.m_local );
-				if ( k > 0 && stuck( ) )
-					bad = 4;
-				else if ( ( k == 0 ? ( g_ctx.m_local->get_flags( ) & fl_onground ) != 0 : !pinned( ) ) || g_ctx.m_local->get_duck_amount( ) != a0 )
-					bad = k;
-				else if ( k == 2 && tung_slant_touch( g_ctx.m_local->get_abs_origin( ) ) )
-					bad = 3;
+			const auto prove = [ & ]( int& bad, int& ride ) {
+				bad  = -1;
+				ride = 2;
+				for ( int k = 0; k < 3 && bad < 0; k++ ) {
+					g_ctx.m_local->get_tick_base( ) = base + k;
+					tung_sim( );
+					if ( k > 0 && stuck( ) )
+						bad = 4;
+					else if ( ( k == 0 ? ( g_ctx.m_local->get_flags( ) & fl_onground ) != 0 : !pinned( ) ) || g_ctx.m_local->get_duck_amount( ) != a0 )
+						bad = k;
+					else if ( k == 2 && tung_slant_touch( g_ctx.m_local->get_abs_origin( ) ) )
+						bad = 3;
+				}
+				/* ride on with the same keys: a slide that hits a seam / diagonal face hangs a few ticks later */
+				for ( int k = 3; bad < 0 && k < 3 + n_tick::ticks( 6 ); k++, ride++ ) {
+					g_ctx.m_local->get_tick_base( ) = base + k;
+					tung_sim( );
+					if ( stuck( ) )
+						bad = 4;
+					else if ( !pinned( ) || g_ctx.m_local->get_duck_amount( ) != a0 )
+						break;
+				}
+				tung_restore( );
+			};
+			int bad, ride;
+			prove( bad, ride );
+			/* the keys lose it ( standing: tick 2 drop ): same keys at ducked strength. fail counts stay the full keys' */
+			if ( bad >= 0 && !settle && !budget.expired( ) ) {
+				const float f = cmd->m_forward_move, s = cmd->m_side_move;
+				if ( soften( ) ) {
+					int bad2, ride2;
+					prove( bad2, ride2 );
+					if ( bad2 < 0 ) {
+						bad       = bad2;
+						ride      = ride2;
+						slot.soft = true;
+						slot.len  = std::min( slot.len, k_tung_soft );
+					}
+					cmd->m_forward_move = f;
+					cmd->m_side_move    = s;
+				}
 			}
-			/* ride on with the same keys: a slide that hits a seam / diagonal face hangs a few ticks later */
-			for ( int k = 3; bad < 0 && k < 3 + n_tick::ticks( 6 ); k++, ride++ ) {
-				g_ctx.m_local->get_tick_base( ) = base + k;
-				g_prediction.begin( g_ctx.m_local, cmd );
-				g_prediction.end( g_ctx.m_local );
-				if ( stuck( ) )
-					bad = 4;
-				else if ( !pinned( ) || g_ctx.m_local->get_duck_amount( ) != a0 )
-					break;
-			}
-			g_prediction.restore_entity_to_predicted_frame( frame );
 			if ( bad < 0 ) {
 				if ( ride > std::max( best.ride, base_ride ) ) {
 					if ( !best.ride )
@@ -4589,12 +4666,18 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 		if ( best.ride ) {
 			slot = best.slot;
 			take( );
+			if ( best.slot.soft )
+				soften( );
+			g_tung_assist_cmd  = cmd->m_command_number;
+			s_tung_assist_z    = best.p + 0.5f * k_eps;
+			s_tung_assist_from = o0.m_z;
+			s_tung_assist_duck = stance != 0;
 			const auto l = best.l;
 			botox_dbg_log( "TUNG: %s plane=%.0f shift=%.3f pull=%.6f regap=%d lip=%d learned=%d grid=%d z=%.3f nat=%.3f fall=%.2f vz=%.2f spd=%.1f duck=%d/%d flip=%d "
-			               "try=%d/%d press=%d away=%.2f ride=%d->%d/%d",
+			               "try=%d/%d press=%d away=%.2f ride=%d->%d/%d soft=%d",
 			               settle ? "settle" : "snap", best.p, best.shift, best.pull_gap, best.regap ? 1 : 0, best.lip ? 1 : 0, !l ? 0 : l->a0 == a0 ? 1 : 2, tung_grid_rank( best.p ), o0.m_z, z_nat,
 			               fall, v0.m_z, v0.length_2d( ), stance ? 1 : 0, ( g_prediction.backup_data.m_flags & e_flags::fl_ducking ) ? 1 : 0, st, best.at_try,
-			               tried[ st ], pressing ? 1 : 0, away, base_ride, best.ride, ride_max );
+			               tried[ st ], pressing ? 1 : 0, away, base_ride, best.ride, ride_max, best.slot.soft ? 1 : settle_soft ? 2 : 0 );
 			return;
 		}
 		/* held stance settled: the flip always changes stance in its tick = mid crouch, never snaps ( log: every flip
@@ -4606,6 +4689,8 @@ void n_movement::impl_t::tung_surf( c_user_cmd* cmd )
 	use_press( false );
 	if ( settle && pressing )
 		commit_press( );
+	if ( settle_soft )
+		soften( );
 
 	static unsigned long long next = 0ull;
 	if ( const unsigned long long now = GetTickCount64( ); now >= next ) {
@@ -4950,7 +5035,8 @@ void n_movement::impl_t::run_detections( )
 
 	/* edge surf: last cmd sent a proven edge surf pin and this START is pinned. one print an approach ( its owned ticks keep the gap
 	   counter at 0: the air duck lift's second pin is the same surf ). it is not a texture bug / pixel surf ( its pin sets tb's m_hit ) */
-	const bool es_phys = pinned && g_ctx.m_cmd && g_edge_surf_pin_cmd >= 0 && g_edge_surf_pin_cmd == g_ctx.m_cmd->m_command_number - 1;
+	/* a prop catch may START this cmd a hair off the pin's vz ( n_es::k_vz_near 0.25: a vphysics hit normal off vertical ), still its surf */
+	const bool es_phys = air && is_pixelsurf_velocity( vz, 0.25f ) && g_ctx.m_cmd && g_edge_surf_pin_cmd >= 0 && g_edge_surf_pin_cmd == g_ctx.m_cmd->m_command_number - 1;
 	{
 		static int es_off    = INT_MAX;
 		static bool es_fired = false;
@@ -4988,6 +5074,17 @@ void n_movement::impl_t::run_detections( )
 	if ( detect( ps_phys, ps_off, e_detection_types::detect_ps, CHAT_TOKEN_PIXELSURF, e_points_trick::pixel_surf, e_points_trick::pixel_surf_ride ) ) {
 		on_healthshot( 2 );
 		botox_dbg_log( "TBC: ps kind=%d xy=%.1f tick=%d", m_pixelsurf_data.m_start_pin_kind, speed, current_tick );
+		/* tung's catch cmd is 2-3 cmds before the second pinned START ( snap tick ends in window, next tick pins ) */
+		if ( const int since = g_ctx.m_cmd ? g_ctx.m_cmd->m_command_number - g_tung_assist_cmd : INT_MAX;
+		     GET_VARIABLE( g_variables.m_tung_surf_readout, bool ) && g_tung_assist_cmd >= 0 && since >= 0 && since <= n_tick::ticks( 6 ) ) {
+			/* pixel surf assist's readout window, same wording */
+			movement_add_window( 5, std::string( "tung surf at " )
+			                            .append( std::to_string( s_tung_assist_z ) )
+			                            .append( " with " )
+			                            .append( std::to_string( s_tung_assist_from ) )
+			                            .append( s_tung_assist_duck ? " (crouch)" : " (stand)" ) );
+			botox_dbg_log( "TUNG: assisted box since=%d", since );
+		}
 	}
 
 	const bool landed = prev_ok && ( start.m_flags & e_flags::fl_onground ) && start.m_move_type == move_type_walk;

@@ -10,6 +10,7 @@
 #include "../movement/movement_recorder.h"
 #include "../prediction/prediction.h"
 #include "../web/websurface.h"
+#include "backstab_core.h"
 #include "lumia_aim_logic.h"
 #include <algorithm>
 #include <cmath>
@@ -1718,6 +1719,162 @@ void n_aimbot::impl_t::run_zeusbug( )
 		m_zb_back   = false;
 		return;
 	}
+}
+
+namespace
+{
+	struct stab_t {
+		c_base_entity* m_entity               = nullptr;
+		n_lagcomp::impl_t::record_t* m_record = nullptr;
+		float m_distance                      = 0.f;
+		float m_yaw                           = 0.f;
+		c_angle m_aim{ };
+	};
+
+	/* CKnife only: the taser / fists have no backstab ( SwingOrStab ) */
+	bool is_knife( c_base_entity* weapon )
+	{
+		const auto client_class = weapon ? weapon->get_client_class( ) : nullptr;
+		return client_class && ( client_class->m_class_id == e_class_ids::c_knife || client_class->m_class_id == e_class_ids::c_knife_gg );
+	}
+
+	/* the stab ray meets their box before the world / another player: line first, then the server's hull fallback ( weapon_knife.cpp:333-343 ) */
+	bool stab_reaches( c_base_entity* target, c_vector box_mins, c_vector box_maxs, const c_vector& eye, const c_vector& forward )
+	{
+		constexpr unsigned int k_mask = mask_solid | contents_debris | contents_hitbox;
+		const c_vector end = eye + forward * n_backstab::k_range;
+		c_trace_filter filter( [ target ]( c_base_entity* hit, int ) { return hit != g_ctx.m_local && hit != target; } );
+
+		float line_at       = 1.f;
+		const bool line_hit = n_backstab::segment_hits_box( eye, end, box_mins, box_maxs, line_at );
+
+		ray_t line_ray( eye, end );
+		c_game_trace line_block{ };
+		g_interfaces.m_engine_trace->trace_ray( line_ray, k_mask, &filter, &line_block );
+		if ( line_hit && line_at <= line_block.m_fraction + 0.0001f )
+			return true;
+
+		if ( line_block.m_fraction < 1.f )
+			return false;
+
+		const c_vector hull( n_backstab::k_hull_xy, n_backstab::k_hull_xy, n_backstab::k_hull_z );
+		box_mins -= hull;
+		box_maxs += hull;
+
+		float hull_at = 1.f;
+		if ( !n_backstab::segment_hits_box( eye, end, box_mins, box_maxs, hull_at ) )
+			return false;
+
+		ray_t hull_ray( eye, end, hull * -1.f, hull );
+		c_game_trace hull_block{ };
+		g_interfaces.m_engine_trace->trace_ray( hull_ray, k_mask, &filter, &hull_block );
+		return hull_at <= hull_block.m_fraction + 0.0001f;
+	}
+
+	/* box = their live one or a record's. aim = box centre at your eye height */
+	bool stab_candidate( c_base_entity* target, n_lagcomp::impl_t::record_t* record, const c_vector& origin, const c_vector& mins, const c_vector& maxs,
+	                     const float yaw, const c_vector& eye, stab_t& out )
+	{
+		c_vector box_mins{ }, box_maxs{ }, aim_point{ }, closest{ };
+		if ( !n_backstab::aim_data( origin, mins, maxs, eye, box_mins, box_maxs, aim_point, closest ) )
+			return false;
+
+		c_angle aim = g_math.calculate_angle( eye, aim_point );
+		aim.clamp( );
+		if ( !std::isfinite( aim.m_x ) || !std::isfinite( aim.m_y ) )
+			return false;
+
+		c_vector forward{ };
+		g_math.angle_vectors( aim, &forward );
+		if ( !n_backstab::can_backstab( forward, yaw, g_ctx.m_local->get_origin( ), origin ) || !stab_reaches( target, box_mins, box_maxs, eye, forward ) )
+			return false;
+
+		out = { target, record, eye.dist_to( closest ), yaw, aim };
+		return true;
+	}
+}
+
+void n_aimbot::impl_t::run_backstab( )
+{
+	/* raw replay frame ( state 0, -1 = no playback ): the recorder lays its own cmd right after, a stab would half survive ( view + tick, no attack ) */
+	const auto cmd  = g_ctx.m_cmd;
+	const bool ours = g_movement_recorder.play_state( ) != 0;
+	if ( !GET_VARIABLE( g_variables.m_backstab, bool ) || !g_input.check_input( &GET_VARIABLE( g_variables.m_backstab_key, key_bind_t ) ) || !cmd ||
+	     cmd->m_tick_count == 0 || !g_ctx.m_local || Web_BlockFire( ) || !ours )
+		return;
+
+	if ( !is_knife( g_interfaces.m_client_entity_list->get< c_base_entity >( g_ctx.m_local->get_active_weapon_handle( ) ) ) )
+		return;
+
+	/* grimv5: sim the final cmd again, the server swings from where it ends */
+	c_user_cmd probe = *cmd;
+	g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
+	g_prediction.m_bounds_max_speed = g_prediction.m_real_max_speed;
+	g_prediction.begin( g_ctx.m_local, &probe );
+
+	/* nearest live box first, records only when no live one is in reach */
+	const c_vector eye = g_ctx.m_local->get_eye_position( false );
+	stab_t best{ };
+	const auto scan = [ & ]( const bool records ) {
+		g_entity_cache.enumerate( e_enumeration_type::type_players, [ & ]( c_base_entity* entity ) {
+			float yaw = 0.f;
+			if ( !entity || !entity->is_valid_aim_target( ) || entity->has_immunity( ) || ( entity->get_flags( ) & e_flags::fl_frozen ) ||
+			     !player_list_aim_allowed( entity->get_index( ) ) || !g_lagcomp.foot_yaw( entity, yaw ) )
+				return;
+
+			stab_t found{ };
+			if ( !records ) {
+				const auto collide = entity->get_collideable( );
+				if ( collide && stab_candidate( entity, nullptr, entity->get_origin( ), collide->get_obb_mins( ), collide->get_obb_maxs( ), yaw, eye, found ) &&
+				     ( !best.m_entity || found.m_distance < best.m_distance ) )
+					best = found;
+				return;
+			}
+
+			auto* const list = g_lagcomp.m_records[ entity->get_index( ) ];
+			for ( int i = 0; list && i < g_ctx.m_max_allocations; i++ ) {
+				auto* const record = &list[ i ];
+				if ( record->m_handle != entity->get_ref_ehandle( ) || record->m_maxs.m_z <= record->m_mins.m_z || !g_lagcomp.is_valid( record->m_sim_time ) )
+					continue;
+
+				if ( stab_candidate( entity, record, record->m_vec_origin, record->m_mins, record->m_maxs, record->m_foot_yaw, eye, found ) &&
+				     ( !best.m_entity || found.m_distance < best.m_distance ) )
+					best = found;
+			}
+		} );
+	};
+
+	scan( false );
+	if ( !best.m_entity )
+		scan( true );
+
+	g_prediction.end( g_ctx.m_local );
+	g_prediction.m_bounds_max_speed = 0.f;
+
+	static int s_logged = 0;
+	const int state     = best.m_entity ? best.m_entity->get_index( ) * 2 + ( best.m_record ? 1 : 0 ) : 0;
+	if ( state != s_logged ) {
+		s_logged = state;
+		if ( best.m_entity )
+			botox_dbg_log( "BS: stab ent=%d %s age=%.0fms dist=%.1f aim=%.1f/%.1f foot=%.1f tick=%d", best.m_entity->get_index( ), best.m_record ? "rec" : "live",
+			               best.m_record ? ( g_lagcomp.server_time( ) - best.m_record->m_sim_time ) * 1000.f : -1.f, best.m_distance, best.m_aim.m_x,
+			               best.m_aim.m_y, best.m_yaw, cmd->m_tick_count );
+		else
+			botox_dbg_log( "BS: none" );
+	}
+
+	if ( !best.m_entity )
+		return;
+
+	/* create_move's shot guard turns the cmd to it + fixes the move ( same road as a silent aim shot ) */
+	m_shot_pitch      = best.m_aim.m_x;
+	m_shot_yaw        = best.m_aim.m_y;
+	m_shot_view_valid = m_shot_is_aim = m_bs_hit = true;
+
+	cmd->m_buttons = ( cmd->m_buttons & ~in_attack ) | in_second_attack;
+
+	g_lagcomp.commit_shot( best.m_record );
+	g_misc.force_lagpush( );
 }
 
 void n_aimbot::impl_t::rcs_track( )

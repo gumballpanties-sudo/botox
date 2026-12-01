@@ -125,6 +125,7 @@ enum e_keybind_indicators {
 	key_esurf,
 	key_ec,
 	key_aal,
+	key_bs,
 	key_max
 };
 
@@ -159,6 +160,7 @@ enum e_keybind_labels {
 	label_pjast,
 	label_ec,
 	label_aal,
+	label_bs,
 	label_max
 };
 
@@ -171,7 +173,7 @@ inline constexpr const char* k_keybind_labels[ label_max ][ 2 ] = {
 	{ "freelook climb", "lfc" }, { "fast ladder", "fl" },     { "one hop", "oh" },        { "auto crouch", "ac" },
 	{ "auto bounce", "ab" },   { "tung surf", "tung" },       { "edge skip", "es" },      { "half sideways", "hsw" },
 	{ "zeus bug", "zb" },      { "air freeze", "az" },        { "edge surf", "esurf" },   { "pj assist", "pjast" },
-	{ "edge catch", "ec" },    { "air align", "ag" },
+	{ "edge catch", "ec" },    { "air align", "ag" },         { "backstab", "bs" },
 };
 
 enum e_indicator_style {
@@ -315,6 +317,9 @@ namespace n_variables
 		ADD_VARIABLE( bool, m_zeusbug, false );
 		ADD_VARIABLE( bool, m_zeusbug_swapback, true );
 		ADD_VARIABLE( key_bind_t, m_zeusbug_key, key_bind_t( 0, 1 ) );
+		/* grimv5 knife_assist. style 0 = always on ( donor: no key = on ) */
+		ADD_VARIABLE( bool, m_backstab, false );
+		ADD_VARIABLE( key_bind_t, m_backstab_key, key_bind_t( 0, 0 ) );
 		ADD_VARIABLE( bool, m_grenade_aim, false );
 		ADD_VARIABLE( key_bind_t, m_grenade_aim_key, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE_VECTOR( bool, 6, m_grenade_aim_types, true );
@@ -1285,6 +1290,8 @@ namespace n_variables
 		ADD_VARIABLE( float, m_tung_surf_snap, 0.f );
 		/* move keys don't catch or hold the pixel, press into the wall instead. keys clearly away = never */
 		ADD_VARIABLE( bool, m_tung_surf_press, false );
+		/* pixel surf assist style readout window "tung surf at z with z (stand)" when a tung catch rides */
+		ADD_VARIABLE( bool, m_tung_surf_readout, false );
 		ADD_VARIABLE( int, m_pixel_surf_sound, 0 );
 		ADD_VARIABLE( std::string, m_pixel_surf_sound_custom, "" );
 		ADD_VARIABLE( float, m_pixel_surf_sound_volume, 1.f );
@@ -1501,6 +1508,7 @@ namespace n_variables
 		ADD_VARIABLE( float, m_edge_surf_reach, 6.f );
 		ADD_VARIABLE( float, m_edge_surf_delta_strafe, 0.f );
 		ADD_VARIABLE( bool, m_edge_surf_avoid_loss, false );
+		ADD_VARIABLE( bool, m_edge_surf_auto_crouch, true );
 		ADD_VARIABLE( bool, m_edge_surf_visualize, false );
 		ADD_VARIABLE( c_color, m_edge_surf_visualize_color, c_color( 120, 230, 255, 255 ) );
 		ADD_VARIABLE( int, m_edge_surf_sound, 0 );
@@ -2131,6 +2139,8 @@ namespace n_variables
 		ADD_VARIABLE( bool, m_media_player_lyrics, false );
 		ADD_VARIABLE( int, m_media_player_lyrics_rows, 3 );
 		ADD_VARIABLE( float, m_media_player_lyrics_offset, 0.f );
+		ADD_VARIABLE( bool, m_media_player_lyrics_youtube, false );
+		ADD_VARIABLE( bool, m_media_player_lyrics_youtube_auto, false );
 		ADD_VARIABLE( bool, m_media_player_time, false );
 		ADD_VARIABLE( bool, m_media_player_ingame_control, false );
 		ADD_VARIABLE( key_bind_t, m_media_player_previous_key, key_bind_t( 0, 1 ) );
@@ -2260,6 +2270,8 @@ namespace n_variables
 		ADD_VARIABLE( bool, m_panorama_hud_color, false );
 		ADD_VARIABLE( c_color, m_panorama_hud_color_value, c_color( 255, 255, 255, 255 ) );
 		ADD_VARIABLE( bool, m_panorama_hud_color_additive, false );
+		ADD_VARIABLE( bool, m_panorama_hud_color_rainbow, false );
+		ADD_VARIABLE( float, m_panorama_hud_color_rainbow_speed, 0.6f );
 
 		ADD_VARIABLE( bool, m_square_radar, false );
 
@@ -2279,6 +2291,7 @@ namespace n_variables
 		ADD_VARIABLE( key_bind_t, m_practice_cp_key, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( key_bind_t, m_practice_tp_key, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( bool, m_practice_window_show, true );
+		ADD_VARIABLE( bool, m_practice_sourcemod, false );
 
 		ADD_VARIABLE( bool, m_fake_pov, false );
 		ADD_VARIABLE( key_bind_t, m_fake_pov_key, key_bind_t( 0, 1 ) );
