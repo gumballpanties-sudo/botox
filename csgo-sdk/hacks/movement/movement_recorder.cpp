@@ -13,6 +13,7 @@
 #include "../../globals/includes/includes.h"
 #include "../prediction/prediction.h"
 #include "movement.h"
+#include "world_panel.h"
 
 #include "../../dependencies/json/json.hpp"
 
@@ -1365,16 +1366,10 @@ static unsigned int accent_u32( float alpha = 1.f )
 	return ImGui::GetColorU32( ImVec4( c.x, c.y, c.z, alpha ) );
 }
 
-static void enqueue_dot( const c_vector_2d& c, float r, unsigned int fill, unsigned int outline )
+/* panel palette on the floor: window bg fill, grey border, ring_col line */
+static void enqueue_world_floor_disc( const c_vector& center, float radius, unsigned int ring_col, float alpha = 1.f )
 {
-	g_render.m_draw_data.emplace_back( e_draw_type::draw_type_filled_circle,
-	                                   std::make_any< filled_circle_draw_object_t >( filled_circle_draw_object_t( c, r, fill, 32 ) ) );
-	g_render.m_draw_data.emplace_back( e_draw_type::draw_type_circle, std::make_any< circle_draw_object_t >( circle_draw_object_t( c, r, outline, 32 ) ) );
-}
-
-static void enqueue_world_floor_disc( const c_vector& center, float radius, unsigned int fill_col, unsigned int outline_col, int seg,
-                                      float outline_th = 1.5f )
-{
+	constexpr int seg = 64;
 	std::vector< ImVec2 > points;
 	points.reserve( seg );
 
@@ -1392,24 +1387,15 @@ static void enqueue_world_floor_disc( const c_vector& center, float radius, unsi
 
 	/* render thread: capture owns the points */
 	callback_draw_object_t obj{ };
-	obj.m_callback = [ points = std::move( points ), fill_col, outline_col, outline_th ]( ImDrawList* list ) {
-		list->AddConvexPolyFilled( points.data( ), static_cast< int >( points.size( ) ), fill_col );
-		list->AddPolyline( points.data( ), static_cast< int >( points.size( ) ), outline_col, ImDrawFlags_Closed, outline_th );
+	obj.m_callback = [ points = std::move( points ), ring_col, alpha ]( ImDrawList* list ) {
+		ImVec4 bg = ImGui::GetStyleColorVec4( ImGuiCol_::ImGuiCol_WindowBg );
+		bg.w      = 0.5f * alpha;
+		const int n = static_cast< int >( points.size( ) );
+		list->AddConvexPolyFilled( points.data( ), n, ImGui::GetColorU32( bg ) );
+		list->AddPolyline( points.data( ), n, ImColor( 50 / 255.f, 50 / 255.f, 50 / 255.f, alpha ), ImDrawFlags_Closed, 3.5f );
+		list->AddPolyline( points.data( ), n, ring_col, ImDrawFlags_Closed, 1.5f );
 	};
 	g_render.m_draw_data.emplace_back( e_draw_type::draw_type_callback, std::make_any< callback_draw_object_t >( std::move( obj ) ) );
-}
-
-static void enqueue_text( ImFont* font, const c_vector_2d& pos, const std::string& text, unsigned int col, float scale = 1.f )
-{
-	text_draw_object_t obj{ };
-	obj.m_font          = font;
-	obj.m_position      = pos;
-	obj.m_text          = text;
-	obj.m_color         = col;
-	obj.m_outline_color = ImGui::GetColorU32( ImVec4( 0.f, 0.f, 0.f, 1.f ) );
-	obj.m_draw_flags    = e_text_flags::text_flag_dropshadow;
-	obj.m_font_size     = font->FontSize * scale;
-	g_render.m_draw_data.emplace_back( e_draw_type::draw_type_text, std::make_any< text_draw_object_t >( obj ) );
 }
 
 /* frames [ begin, end ) as one draw object; strip breaks where w2s fails */
@@ -1455,7 +1441,7 @@ void n_movement_recorder::impl_t::render_path( const std::vector< frame_t >& fra
 	const float b          = 255.f + ( acc.z * 255.f - 255.f ) * progress;
 	const unsigned int col = rgba( static_cast< int >( r ), static_cast< int >( g ), static_cast< int >( b ), alpha );
 
-	enqueue_world_floor_disc( frames[ 0 ].position, k_start_radius * 0.45f, rgba( 0, 0, 0, 100 ), accent_u32( 0.85f ), 64, 1.5f );
+	enqueue_world_floor_disc( frames[ 0 ].position, k_start_radius * 0.45f, accent_u32( 1.f ) );
 	enqueue_path( frames, 0, frames.size( ), col, 0.5f );
 }
 
@@ -1469,8 +1455,6 @@ void n_movement_recorder::impl_t::render_route_preview( )
 		m_point_progress.assign( m_clips.size( ), 1.f );
 
 	const bool enter_pressed = !m_editor_open && !g_menu.m_opened && !g_input.keys_blocked( ) && g_input.is_key_released( VK_RETURN );
-
-	ImFont* font = g_render.m_fonts[ e_font_names::font_name_verdana_11 ];
 
 	for ( size_t i = 0; i < m_clips.size( ); ++i ) {
 		const auto& route = m_clips[ i ];
@@ -1498,25 +1482,23 @@ void n_movement_recorder::impl_t::render_route_preview( )
 			enqueue_path( route.frames, 0, ts + 1, cut, 1.f );
 			enqueue_path( route.frames, te, route.frames.size( ), cut, 1.f );
 			enqueue_path( route.frames, ts, te + 1, accent_u32( 1.f ), 1.5f );
-			enqueue_world_floor_disc( route.frames[ ts ].position, k_start_radius * 0.45f, rgba( 0, 0, 0, 100 ), accent_u32( 0.85f ), 64, 1.5f );
+			enqueue_world_floor_disc( route.frames[ ts ].position, k_start_radius * 0.45f, accent_u32( 1.f ) );
 
 			c_vector_2d end_screen{ };
 			if ( g_render.world_to_screen( route.frames[ te ].position, end_screen ) ) {
-				enqueue_dot( end_screen, 4.f, rgba( 0, 0, 0, 100 ), accent_u32( 1.f ) );
-				if ( font )
-					enqueue_text( font, c_vector_2d{ end_screen.m_x + 7.f, end_screen.m_y - font->FontSize * 0.5f }, "end", rgba( 255, 255, 255, 255 ) );
+				n_world_panel::enqueue_dot( end_screen, 5.f, accent_u32( 1.f ) );
+				n_world_panel::enqueue( end_screen, "end" );
 			}
 			continue;
 		}
 
-		if ( distance < k_start_radius && font ) {
+		if ( distance < k_start_radius ) {
 			c_vector forward{ };
 			g_math.angle_vectors( c_angle( first.view_pitch, first.view_yaw, 0.f ), &forward );
 			c_vector_2d aim{ };
 			if ( g_render.world_to_screen( g_ctx.m_local->get_eye_position( false ) + forward * 100.f, aim ) ) {
-				enqueue_dot( aim, 4.f, rgba( 0, 0, 0, 100 ), rgba( 255, 255, 255, 255 ) );
-				const ImVec2 ts = font->CalcTextSizeA( font->FontSize, FLT_MAX, 0.f, "aim here" );
-				enqueue_text( font, c_vector_2d{ aim.m_x + 7.f, aim.m_y - ts.y * 0.5f }, "aim here", rgba( 255, 255, 255, 255 ) );
+				n_world_panel::enqueue_dot( aim, 5.f, accent_u32( 1.f ) );
+				n_world_panel::enqueue( aim, "aim here" );
 			}
 		}
 
@@ -1540,16 +1522,10 @@ void n_movement_recorder::impl_t::render_route_preview( )
 
 		const float effective_r = k_start_radius * 0.45f * m_point_progress[ i ];
 
-		enqueue_world_floor_disc( start_pos, effective_r, rgba( 0, 0, 0, static_cast< int >( 100.f * alpha_mul ) ), accent_u32( 0.85f * alpha_mul ), 64,
-		                          1.5f );
+		enqueue_world_floor_disc( start_pos, effective_r, accent_u32( alpha_mul ), alpha_mul );
 
-		if ( font && !route.display_name.empty( ) ) {
-			constexpr float title_scale = 0.82f;
-			const std::string title     = route.label( );
-			const ImVec2 text_size      = font->CalcTextSizeA( font->FontSize * title_scale, FLT_MAX, 0.f, title.c_str( ) );
-			enqueue_text( font, c_vector_2d{ screen.m_x - text_size.x * 0.5f, screen.m_y - 34.f }, title,
-			              rgba( 225, 225, 225, static_cast< int >( 255.f * alpha_mul ) ), title_scale );
-		}
+		if ( !route.display_name.empty( ) )
+			n_world_panel::enqueue( screen, route.label( ), { }, alpha_mul, true, 24.f );
 	}
 }
 
@@ -1806,7 +1782,7 @@ void n_movement_recorder::impl_t::on_paint_traverse( )
 		if ( g_menu.m_opened && m_clip_selected >= 0 && m_clip_selected < static_cast< int >( m_clip_history.size( ) ) ) {
 			const auto& frames = m_clip_history[ m_clip_selected ].frames;
 			enqueue_path( frames, 0, frames.size( ), rgba( 255, 255, 255, 200 ), 1.5f );
-			enqueue_world_floor_disc( frames[ 0 ].position, k_start_radius * 0.45f, rgba( 0, 0, 0, 100 ), rgba( 255, 255, 255, 200 ), 64, 1.5f );
+			enqueue_world_floor_disc( frames[ 0 ].position, k_start_radius * 0.45f, rgba( 255, 255, 255, 200 ) );
 		}
 	}
 }

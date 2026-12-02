@@ -27,6 +27,11 @@ extern bool g_air_align_owns;
 bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held );
 void edge_surf_skip( const c_user_cmd* cmd, const char* why );
 extern bool g_edge_surf_active;
+/* edge surf > texture bug ( "texture bug after" ): chain = the edge surf key arms texture bug this cmd ( a ledge pin this fall ), yields = the
+   tick edge surf owns is a guide press / hold a proven pin may take, lost_tick = it did */
+bool edge_surf_tb_chain( );
+bool edge_surf_yields( );
+void edge_surf_lost_tick( );
 
 /* head bounce: a bounce must keep this share of entry xy */
 constexpr float k_xy_creep_frac = 0.5f;
@@ -165,6 +170,7 @@ void n_texturebug::impl_t::on_create_move( c_user_cmd* cmd )
 	m_input_forward = pre_forward;
 	m_input_side = pre_side;
 	m_input_yaw = cmd->m_view_point.m_y;
+	m_input_buttons = pre_buttons;
 
 	this->tb_auto_align( cmd );
 	const float align_forward = cmd->m_forward_move;
@@ -172,11 +178,34 @@ void n_texturebug::impl_t::on_create_move( c_user_cmd* cmd )
 	const int align_buttons   = cmd->m_buttons;
 	/* edge surf first: when it owns the cmd tb + head bounce stay out, the resim below covers it */
 	bool es_pin = false, es_held = false;
-	if ( edge_surf_online( cmd, es_pin, es_held ) ) {
+	bool es_own = edge_surf_online( cmd, es_pin, es_held );
+	/* edge surf > texture bug: after its ledge pin you sit flush on that ledge's face, the spot texture bug's own park never gets to from over
+	   the top ( lab es_tb_lab: texture bug alone 0 / 64, after the pin 64 / 64 on the slab's underside ). the edge surf key arms texture bug
+	   for the rest of the fall. a guide tick of edge surf's ( a ledge further down ) goes to texture bug only with a proven pin */
+	m_chain      = edge_surf_tb_chain( );
+	bool tb_took = false;
+	if ( es_own && m_chain && !es_pin && edge_surf_yields( ) ) {
+		const float es_forward = cmd->m_forward_move, es_side = cmd->m_side_move;
+		const int es_buttons   = cmd->m_buttons;
+		m_chain_pin_only       = true;
+		this->texture_bug( cmd );
+		m_chain_pin_only = false;
+		tb_took          = m_hit;
+		if ( tb_took ) {
+			edge_surf_lost_tick( );
+			es_own = es_held = false;
+		} else {
+			cmd->m_forward_move = es_forward;
+			cmd->m_side_move    = es_side;
+			cmd->m_buttons      = es_buttons;
+		}
+	}
+	if ( es_own ) {
 		/* its pin is a head pin: wall climb / pixel surf / edgebug read it off these like tb's own */
 		m_hit = m_hs_hit = es_pin;
+		m_hb_hit         = false;
 		m_owns_cmd       = true;
-	} else {
+	} else if ( !tb_took ) {
 		this->texture_bug( cmd );
 		this->head_bounce( cmd );
 	}
@@ -322,9 +351,10 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	c_base_entity* const local = g_ctx.m_local;
 	/* g_air_stuck_axis: air stuck key on an exact-axis wall this tick = our ride is its catch ( air_stuck.cpp 11-10 ). g_air_align_tb: air align key
 	   at a tb point's wall ( air_align.cpp, movement pre ): it parks, the ladder here pins */
-	const bool armed           = ( ( GET_VARIABLE( g_variables.m_texture_bug, bool ) &&
-	                       g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_key, key_bind_t ) ) ) || g_air_stuck_axis || g_air_align_tb ) &&
-	                   local && local->is_alive( );
+	const bool tb_key = GET_VARIABLE( g_variables.m_texture_bug, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_key, key_bind_t ) );
+	/* m_chain: edge surf's "texture bug after", its key after its ledge pin ( on_create_move ) */
+	const bool armed    = ( tb_key || g_air_stuck_axis || g_air_align_tb || m_chain ) && local && local->is_alive( );
+	const bool pin_only = m_chain_pin_only;
 	/* START must be the server's END: the shift ( dn ) is START - our sim of the sent cmd, blind under opt 2 */
 	g_prediction.sync_arm( n_prediction::impl_t::k_sync_tb, armed );
 	if ( !armed || !local->get_collideable( ) ) {
@@ -370,11 +400,10 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	const float div_vz           = div_ok ? vel.m_z - s_sent_vel.m_z : 0.f;
 
 	const c_user_cmd in = *cmd;
-	/* under the air stuck key ( g_air_stuck_axis ) the player wants to stop: never a 450 wallstrafe along the wall. armed by air align only ( your tb
-	   key up ): no wallstrafe either, preserve_move never replays its owned move then */
-	const bool wallstrafe_enabled = GET_VARIABLE( g_variables.m_texture_bug_wallstrafe, bool ) && !g_air_stuck_axis &&
-	                                ( !g_air_align_tb || ( GET_VARIABLE( g_variables.m_texture_bug, bool ) &&
-	                                                       g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_key, key_bind_t ) ) ) );
+	/* under the air stuck key ( g_air_stuck_axis ) the player wants to stop: never a 450 wallstrafe along the wall. armed by air align / the edge
+	   surf chain only ( your tb key up ): no wallstrafe either, preserve_move never replays its owned move then. on top of an edge surf guide
+	   tick ( pin only ) never: its bail writes your raw keys over the guide's move */
+	const bool wallstrafe_enabled = GET_VARIABLE( g_variables.m_texture_bug_wallstrafe, bool ) && !g_air_stuck_axis && tb_key && !pin_only;
 	int sims            = 0;
 	/* rising START: a pin here is a head bounce ( seam / ceiling face clipped the rise ), one tick, never a ride.
 	   START vz == -pin exactly lands on the pin with no contact */
@@ -423,7 +452,10 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	};
 
 	const int user_duck = ( in.m_buttons & in_duck ) ? 1 : 0;
-	if ( s_ride_duck >= 0 && user_duck != s_ride_user )
+	/* your own duck key. pin only: `in` carries edge surf's duck bit ( its lift / flip ducks you with the key up ), a ride stance recorded
+	   against that bit read as "you let go" on the next full tick and dropped the ride ( critic 12-02 ) */
+	const int key_duck = pin_only ? ( ( m_input_buttons & in_duck ) ? 1 : 0 ) : user_duck;
+	if ( s_ride_duck >= 0 && key_duck != s_ride_user )
 		s_ride_duck = -1;
 	const int held      = s_ride_duck >= 0 ? s_ride_duck : user_duck;
 	const auto& tb_types   = GET_VARIABLE( g_variables.m_texture_bug_types, std::vector< bool > );
@@ -431,8 +463,12 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	bool allow_stand       = tb_types.size( ) > 1 && tb_types[ 1 ];
 	if ( !allow_duck && !allow_stand )
 		allow_duck = allow_stand = true;
+	/* the edge surf chain alone ( your tb key up ): either stance, crouched for you only where edge surf may ( its "auto crouch" ) */
+	const bool chain_only = m_chain && !tb_key && !g_air_stuck_axis && !g_air_align_tb;
+	if ( chain_only )
+		allow_duck = allow_stand = true;
 	/* auto duck off: tb never crouches you, only keeps your own crouch */
-	if ( !GET_VARIABLE( g_variables.m_texture_bug_auto_duck, bool ) && !user_duck ) {
+	if ( !( chain_only ? GET_VARIABLE( g_variables.m_edge_surf_auto_crouch, bool ) : GET_VARIABLE( g_variables.m_texture_bug_auto_duck, bool ) ) && !user_duck ) {
 		allow_duck  = false;
 		allow_stand = true;
 	}
@@ -536,7 +572,9 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 		return;
 	}
 	float user_along_speed = -FLT_MAX;
-	if ( const end_t e = sim( user ); e.ok && ( e.ride || e.bounce ) ) {
+	/* pin only: the guide's own move ending pinned stays edge surf's ( its ledge top, its chain ): texture bug takes the tick with a press of
+	   its own or not at all ( critic 12-02: a drop / hold that pins read as a texture bug hit, edge surf lost its ride ) */
+	if ( const end_t e = sim( user ); e.ok && ( e.ride || e.bounce ) && !pin_only ) {
 		commit( user );
 		if ( e.bounce ) {
 			m_hb_hit = true;
@@ -559,9 +597,10 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 			user_along_speed = ( e.vel.m_x * -n.m_y + e.vel.m_y * n.m_x ) / std::sqrt( n.m_x * n.m_x + n.m_y * n.m_y );
 	}
 
+	/* pin only: `in` is edge surf's guide press, not your keys. its press away is no let go ( a proven pin still takes the tick ) */
 	static int s_away = 0;
-	s_away            = tb_move_leaves_wall( &in, n, in.m_forward_move, in.m_side_move, vel, local->get_max_speed( ),
-	                                         ( ducked0 || user_duck ) ? k_duck_crop : 1.f ) ? s_away + 1 : 0;
+	s_away            = !pin_only && tb_move_leaves_wall( &in, n, in.m_forward_move, in.m_side_move, vel, local->get_max_speed( ),
+	                                                      ( ducked0 || user_duck ) ? k_duck_crop : 1.f ) ? s_away + 1 : 0;
 	if ( s_away > ( s_run > 0 ? 1 : 0 ) ) {
 		drop( );
 		act = 'S';
@@ -654,7 +693,7 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 				m_hs_hit = e.ride && e.head;
 				s_miss = 0;
 				s_ride_duck = stance;
-				s_ride_user = user_duck;
+				s_ride_user = key_duck;
 				s_pin_cmd = cmd->m_command_number;
 				++s_run;
 				act = 'P';
@@ -728,7 +767,8 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 		bool got = ladder( stance, hit, head );
 		if ( !got && !rising && allowed( !stance ) && ladder( !stance, hit, head ) )
 			got = flipped = true;
-		if ( got && !rising && ipt > 0.01f && cmd->m_command_number != s_pin_cmd + 1 ) {
+		/* never on top of an edge surf guide tick ( pin only ): a skip writes your stance over the guide's move */
+		if ( got && !rising && ipt > 0.01f && cmd->m_command_number != s_pin_cmd + 1 && !pin_only ) {
 			constexpr int k_look         = 10;
 			constexpr int k_look_cap     = 100;
 			constexpr float k_look_ratio = 2.f;
@@ -822,7 +862,7 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 				return;
 			}
 			s_ride_duck = ( hit.m_buttons & in_duck ) ? 1 : 0;
-			s_ride_user = user_duck;
+			s_ride_user = key_duck;
 			++s_run;
 			s_rode      = true;
 			s_pin_cmd   = cmd->m_command_number;
@@ -845,8 +885,9 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 		have_strafe = false;
 	/* air align authored this cmd ( its guide parks you off the face by the seam crossing ): tb only sends a proven pin / bounce. its own park,
 	   unstick and wall strafe pressed closing on top of the guide = the overshoots ( log 22:09: TB K at gap 1.5 right after air align's H, past
-	   the face 26x ). air align lets go once flush ( why=flush ), the park takes the last ulps from there */
-	if ( g_air_align_owns ) {
+	   the face 26x ). air align lets go once flush ( why=flush ), the park takes the last ulps from there. the same on top of an edge surf guide
+	   tick ( pin only, "texture bug after" ): its press flies unless a pin is proven */
+	if ( g_air_align_owns || pin_only ) {
 		log( );
 		return;
 	}

@@ -671,6 +671,8 @@ void n_menu::impl_t::tab_movement( )
 						ImGui::Checkbox( "avoid speed loss##esurfloss", &GET_VARIABLE( g_variables.m_edge_surf_avoid_loss, bool ) );
 						/* off = edge surf never ducks / unducks for you */
 						ImGui::Checkbox( "auto crouch##esurfcrouch", &GET_VARIABLE( g_variables.m_edge_surf_auto_crouch, bool ) );
+						/* edge surf > texture bug: after its ledge pin the same key texture bugs the wall under that ledge ( no texture bug key ) */
+						ImGui::Checkbox( "texture bug after##esurftb", &GET_VARIABLE( g_variables.m_edge_surf_texture_bug, bool ) );
 						ImGui::Checkbox( "visualize##esurfviz", &GET_VARIABLE( g_variables.m_edge_surf_visualize, bool ) );
 						ImGui::ColorEdit4( "visualize color##esurfvizcolor", &GET_VARIABLE( g_variables.m_edge_surf_visualize_color, c_color ),
 						                   color_picker_alpha_flags );

@@ -1509,6 +1509,7 @@ namespace n_variables
 		ADD_VARIABLE( float, m_edge_surf_delta_strafe, 0.f );
 		ADD_VARIABLE( bool, m_edge_surf_avoid_loss, false );
 		ADD_VARIABLE( bool, m_edge_surf_auto_crouch, true );
+		ADD_VARIABLE( bool, m_edge_surf_texture_bug, true );
 		ADD_VARIABLE( bool, m_edge_surf_visualize, false );
 		ADD_VARIABLE( c_color, m_edge_surf_visualize_color, c_color( 120, 230, 255, 255 ) );
 		ADD_VARIABLE( int, m_edge_surf_sound, 0 );

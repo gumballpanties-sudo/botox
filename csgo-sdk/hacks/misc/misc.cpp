@@ -2661,8 +2661,9 @@ void n_misc::impl_t::practice_window_think( )
 		return;
 
 	const bool sourcemod = GET_VARIABLE( g_variables.m_practice_sourcemod, bool );
+	const bool cheats    = g_convars[ HASH_BT( "sv_cheats" ) ]->get_bool( );
 
-	if ( ( !sourcemod && !g_convars[ HASH_BT( "sv_cheats" ) ]->get_bool( ) ) || g_interfaces.m_engine_client->is_console_visible( ) )
+	if ( ( !sourcemod && !cheats ) || g_interfaces.m_engine_client->is_console_visible( ) )
 		return;
 
 	const auto cp_key = GET_VARIABLE( g_variables.m_practice_cp_key, key_bind_t ).m_key;
@@ -2675,11 +2676,9 @@ void n_misc::impl_t::practice_window_think( )
 			return;
 		}
 
-		/* sm server owns the checkpoint; unknown client cmds forward to server */
-		if ( sourcemod ) {
+		/* unknown client cmds forward to server */
+		if ( sourcemod )
 			g_interfaces.m_engine_client->client_cmd_unrestricted( "sm_saveloc" );
-			return;
-		}
 
 		c_angle saved_angles = { };
 		g_interfaces.m_engine_client->get_view_angles( saved_angles );
@@ -2689,12 +2688,10 @@ void n_misc::impl_t::practice_window_think( )
 
 		g_logger.print( "saved checkpoint.", "[practice]" );
 	} else if ( g_input.is_key_released( tp_key ) ) {
-		if ( sourcemod ) {
+		if ( sourcemod )
 			g_interfaces.m_engine_client->client_cmd_unrestricted( "sm_tp @me" );
-			return;
-		}
 
-		if ( g_misc.practice.saved_angles.is_zero( ) || g_misc.practice.saved_position.is_zero( ) )
+		if ( !cheats || g_misc.practice.saved_angles.is_zero( ) || g_misc.practice.saved_position.is_zero( ) )
 			return;
 
 		g_interfaces.m_engine_client->client_cmd_unrestricted(

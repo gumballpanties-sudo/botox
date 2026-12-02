@@ -747,12 +747,17 @@ namespace n_es
 		   while a plan still holds from its END, hold offs hand back. arrival / pin / ride / stance ticks stay ours */
 		bool keys = false;
 		mv_t user{ };
+		/* "texture bug after": your own key, a ledge pin this fall = its wall under the top is texture bug's ( mem_t::tb_chain ) */
+		bool chain = false;
 	};
 	struct out_t {
 		bool own = false, pin = false;
 		mv_t mv{ };
 		char act = 'N';
 	};
+	/* edge surf > texture bug ( mem_t::tb_chain ): an owned tick a proven texture bug pin may take = a guide press, a hold, the drop. never a
+	   pin, its arrival ( A: the pin is proven for the next tick ) or a stance change mid plan ( U / T / Q ) */
+	inline bool chain_yields( const out_t& r ) { return r.own && !r.pin && r.act != 'A' && r.act != 'U' && r.act != 'T' && r.act != 'Q'; }
 	struct bad_t {
 		edge_t e{ };
 		bool duck = false;
@@ -780,6 +785,12 @@ namespace n_es
 		edge_t pick{ };
 		v3 arrive{ };
 		char act = 'N';
+		/* edge surf > texture bug: a ledge pin sent this fall. you END flush on that ledge's face, the one spot texture bug's own park never
+		   reaches from over the top ( you leave the face behind: es_tb_lab over the top, texture bug alone 0 / 64, after the pin 64 / 64 ).
+		   tb_face = that ledge, tb_under = its slab's underside ( under_at, probed once a pin ) */
+		bool tb_chain = false, tb_under_ok = false, tb_under_tried = false, tb_seam_done = false;
+		edge_t tb_face{ };
+		float tb_under = 0.f, tb_under_s = 0.f;
 	};
 
 	inline bad_t* bad_of( mem_t& m, const edge_t& e, const bool duck )
@@ -805,6 +816,57 @@ namespace n_es
 		m.n_seen   = 0;
 		m.guard_ok = false;
 		m.own      = false;
+		m.tb_chain = false;
+	}
+
+	constexpr float k_chain_touch = 0.05f; /* texture bug's contact band: the hull this close to the chain face is on it */
+	constexpr float k_chain_depth = 256.f;
+	/* the chain ledge's underside: where its face plane ends going down ( an overhang, a window, a recessed wall under the slab ). the head
+	   crossing it flush on the face is texture bug's pin: the hull leaves the slab's z range that tick, IntersectRayWithBoxBrush ( cmodel.cpp:935 )
+	   then ranks the slab's + z face against its side face by entry time and takes + z at t 0 ( vz clipped ). sideways probes down the plane,
+	   doubling then bisected. false = the same wall runs on ( a flush seam there never shows in a trace ) or something sticks out under it */
+	template < class W >
+	bool under_at( W& w, const edge_t& f, const hull_t& h, const v3& p, float& under )
+	{
+		const float ext = std::min( f.n.x * h.mins.x, f.n.x * h.maxs.x ) + std::min( f.n.y * h.mins.y, f.n.y * h.maxs.y );
+		const float s = along( f, p ), r0 = f.d - ext + 2.f, r1 = f.d - ext - 1.f;
+		/* 1 = this face at z, 0 = open, -1 = blocked ( start solid, another plane further out, or any face that is not this plane's twin: a
+		   tilted / turned face inside the sweep is another wall, never the underside. same( ) level parallel: plane distances of normals a few
+		   degrees apart differ by 0.087 x your map coordinate, the 0.04 test then reads noise ) */
+		const auto probe = [ & ]( const float z ) {
+			hit_t t;
+			w.trace( mk( f.n.x * r0 - f.n.y * s, f.n.y * r0 + f.n.x * s, z ), mk( f.n.x * r1 - f.n.y * s, f.n.y * r1 + f.n.x * s, z ), mk( h.mins.x, h.mins.y, -k_probe_h ),
+			         mk( h.maxs.x, h.maxs.y, 0.f ), t );
+			if ( t.start_solid )
+				return -1;
+			if ( t.frac >= 1.f )
+				return 0;
+			const float l = sqrtf( t.n.x * t.n.x + t.n.y * t.n.y );
+			if ( fabsf( t.n.z ) > 1e-4f || !( l > 0.f ) || ( t.n.x * f.n.x + t.n.y * f.n.y ) / l < 0.99999f )
+				return -1;
+			const float dd = ( t.d - t.n.z * z ) / l - f.d;
+			return dd > 0.04f ? -1 : dd < -0.04f ? 0 : 1;
+		};
+		float lo = 0.125f, hi = 0.f;
+		if ( probe( f.top - lo ) != 1 )
+			return false;
+		for ( float st = 0.5f; hi == 0.f; st *= 2.f ) {
+			if ( st > k_chain_depth )
+				return false;
+			const int r = probe( f.top - st );
+			if ( r < 0 )
+				return false;
+			( r ? lo : hi ) = st;
+		}
+		for ( int i = 0; i < 6; ++i ) {
+			const float mid = 0.5f * ( lo + hi );
+			const int r     = probe( f.top - mid );
+			if ( r < 0 )
+				return false;
+			( r ? lo : hi ) = mid;
+		}
+		under = f.top - hi;
+		return true;
 	}
 
 	/* one cmd. START is the engine's, the move it returns is flown as is ( its sim proved it ) */
@@ -824,6 +886,10 @@ namespace n_es
 		const st_t s = w.start( );
 		if ( s.ground )
 			new_fall( m );
+		/* the chain lives only under your own key with the option on: a pin an eb path sent ( takeover, guide, air align's ledge ) never arms it,
+		   the key let go mid fall ends it */
+		if ( !in.chain )
+			m.tb_chain = false;
 		/* auto crouch off: every move flies the START stance's duck bit. your key away from it = hands off, the engine takes your key ( else a
 		   let go duck stays held while still ducked ) */
 		if ( !in.stance && in.duck_key != s.duck )
@@ -836,6 +902,21 @@ namespace n_es
 		const bool riding0 = fabsf( s.v.z - w.pin ) < pin_tol;
 		if ( in.takeover && !own0 && !riding0 )
 			return r;
+		/* edge surf > texture bug, the seam still coming: under the chain ledge's top, flush on its face, the slab's underside not yet over the
+		   head ( either stance: an air unduck lifts a ducked head 9 ). the underside is read where you are along the face ( again 32u on ) */
+		bool seam = false;
+		if ( in.chain && m.tb_chain && s.o.z < m.tb_face.top && fabsf( gap( m.tb_face, s.o, w.hull( s.duck ) ) ) <= k_chain_touch ) {
+			if ( !m.tb_under_tried || fabsf( along( m.tb_face, s.o ) - m.tb_under_s ) > 32.f ) {
+				m.tb_under_tried = true;
+				m.tb_under_s     = along( m.tb_face, s.o );
+				m.tb_under_ok    = under_at( w, m.tb_face, w.hull( s.duck ), s.o, m.tb_under );
+			}
+			/* a pinned START here = texture bug took the seam: the hold is over. the ledge further down gets the whole slow fall from that pin
+			   ( held on for the seam's later one tick re-pins the fall sped up again first: lab face 2100 "180 12" 5 ticks at -68 u/s = landed ) */
+			if ( riding0 )
+				m.tb_seam_done = true;
+			seam = m.tb_under_ok && !m.tb_seam_done && s.o.z + ( s.duck ? 63.f : 72.f ) > m.tb_under - 0.5f;
+		}
 		const int sims0 = w.used( );
 		const hull_t h  = w.hull( s.duck );
 		const float off = h.maxs.z * 0.5f;
@@ -888,6 +969,17 @@ namespace n_es
 		};
 		const hull_t hst = w.hull( false );
 		const float a_st = w.k_acc * w.max_speed;
+		/* a stance change's own arrival ( its crossing: kq ticks + fq, START zq ): the top under that hull there, no floor beside it up to that
+		   START height, the face there. same as this stance's arrival ( top_ok + gone ): a flip / stand up onto a spot past the ledge's end or
+		   over a floor is a stance change for nothing */
+		const auto arrives_on = [ & ]( const edge_t& ed, const hull_t& hq, const int kq, const float fq, const float zq ) {
+			const float tq = ( static_cast< float >( kq ) + fq ) * w.dt;
+			const v3 pq    = mk( s.o.x + s.v.x * tq, s.o.y + s.v.y * tq, s.o.z );
+			float tt       = 0.f;
+			edge_t fe;
+			return top_at( w, ed, hq, pq, s.o.z + 1.f, ed.top - 1.f, tt ) && fabsf( tt - ed.top ) < k_ztol &&
+			       !floor_near( w, ed, hq, along( ed, pq ), std::max( 2.f, zq - ed.top ) ) && face_at( w, ed, hq, pq, fe ) >= 0;
+		};
 		ev_t ev[ k_cand + 1 ];
 		bool ok[ k_cand + 1 ]{ };
 		for ( int i = 0; i < nc; ++i ) {
@@ -937,19 +1029,16 @@ namespace n_es
 				   second pin. planned on the standing crossing + authority. the lift needs the duck back after that pin: 0.4 s since the last
 				   FinishDuck, duck speed for this release + that press */
 				int ks   = -1;
-				float fs = 0.f;
+				float fs = 0.f, zs = 0.f;
 				if ( in.stance && s.duck && e.k >= 4 && s.o.z - f.top > 9.5f && w.duck_speed >= 5.5f &&
-				     crossing( f.top, s.o.z - 9.f, s.v.z, hst.maxs.z * 0.5f, w.pin, w.dt, ks, fs ) && ks >= 3 && fs >= k_min_frac &&
+				     crossing( f.top, s.o.z - 9.f, s.v.z, hst.maxs.z * 0.5f, w.pin, w.dt, ks, fs, &zs ) && ks >= 3 && fs >= k_min_frac &&
 				     w.now + static_cast< float >( ks + 2 ) * w.dt >= w.last_duck + w.duck_gap ) {
 					es_guide_t gq = es_guide( e.g - e.hs, e.g, -e.hs, e.cl, vxy, ks, a_st, in.turn, in.reach, e.mine, true, w.dt );
 					/* too late to park standing: the late profile on the standing authority ( 3x the ducked one, and a lift after its pin ) */
 					if ( gq.act == 'F' && e.g > 0.f )
 						gq = es_late( e.g - e.hs, e.cl, vxy, ks, a_st, in.turn, w.dt );
-					/* the standing arrival comes earlier along: its own top + face ( the ducked one may be past the ledge's end ) */
-					const float tq      = ( static_cast< float >( ks ) + fs ) * w.dt;
-					const v3 pq         = mk( s.o.x + s.v.x * tq, s.o.y + s.v.y * tq, s.o.z );
-					float t3            = 0.f;
-					edge_t fq;
+					/* the standing arrival comes earlier along: its own top + face ( the ducked one may be past the ledge's end ), its floor probe from
+					   the standing crossing's START height ( was a fixed 2u: a floor beside between top + 2 and that START lands you first ) */
 					/* the standing hull reaches the face: a ledge over this one on its side ( chain: the one just dropped off, same plane or out ) holds
 					   a taller head back from it, ducked clears it first ( lab ER_CHAIN 96 -1: Q stood up, head over the upper ledge till kc 2 ) */
 					const auto reaches = [ & ] {
@@ -961,8 +1050,7 @@ namespace n_es
 						w.trace( o, mk( o.x - f.n.x * gr, o.y - f.n.y * gr, o.z ), hst.mins, hst.maxs, t );
 						return !t.start_solid && t.frac >= 1.f;
 					};
-					e.upq  = gq.act != 'F' && top_at( w, f, hst, pq, s.o.z + 1.f, f.top - 1.f, t3 ) && fabsf( t3 - f.top ) < k_ztol &&
-					        !floor_near( w, f, hst, along( f, pq ) ) && face_at( w, f, hst, pq, fq ) >= 0 && reaches( );
+					e.upq  = gq.act != 'F' && arrives_on( f, hst, ks, fs, zs ) && reaches( );
 					e.qact = gq.act;
 					e.qv   = gq.v;
 				}
@@ -976,24 +1064,23 @@ namespace n_es
 					const hull_t hf = w.hull( !s.duck );
 					int kf          = -1;
 					float ff = 0.f, zf = 0.f;
-					e.flip = crossing( f.top, s.o.z + ( s.duck ? -9.f : 9.f ), s.v.z, hf.maxs.z * 0.5f, w.pin, w.dt, kf, ff, &zf ) && kf >= 2 && zf - f.top > 2.05f;
-					/* this stance's arrival past the end: the flipped one crosses on another tick, its own top + face */
-					if ( e.flip && gone[ i ] ) {
-						const float tf = ( static_cast< float >( kf ) + ff ) * w.dt;
-						const v3 pf    = mk( s.o.x + s.v.x * tf, s.o.y + s.v.y * tf, s.o.z );
-						float t4       = 0.f;
-						edge_t ef;
-						flip_ok = top_at( w, f, hf, pf, s.o.z + 1.f, f.top - 1.f, t4 ) && fabsf( t4 - f.top ) < k_ztol && face_at( w, f, hf, pf, ef ) >= 0;
-						e.flip  = flip_ok;
-					}
+					/* the flipped one crosses on another tick, further along: its own top, floor + face, checked always ( was only once this stance's
+					   arrival was gone: a duck flip ducked you for a spot past the end, then hands off `e` ). flip_ok = it rescues a gone arrival only
+					   ( critic 12-01: a valid flip on a not under ledge made it flyable, outranked a real plan, then T refused = let go ) */
+					e.flip = crossing( f.top, s.o.z + ( s.duck ? -9.f : 9.f ), s.v.z, hf.maxs.z * 0.5f, w.pin, w.dt, kf, ff, &zf ) && kf >= 2 &&
+					         zf - f.top > 2.05f && arrives_on( f, hf, kf, ff, zf );
+					flip_ok = e.flip && gone[ i ];
 				}
 				/* dead phase on a box top ( this crossing starts with the feet inside its 1/32 band: the hit is zeroed, no pin, lab box 64 flight 61
 				   f0 -0.0027 parked 16 ticks then fell past ): the other stance crosses on its own phase. ducked with a stand up plan = Q's */
 				if ( in.stance && box( f ) && e.f0 < k_min_frac && ( e.k >= 3 || !s.duck ) && !e.upq ) {
 					const hull_t hf = w.hull( !s.duck );
 					int kf          = -1;
-					float ff        = 0.f;
-					e.flip = crossing( f.top, s.o.z + ( s.duck ? -9.f : 9.f ), s.v.z, hf.maxs.z * 0.5f, w.pin, w.dt, kf, ff ) && kf >= 2 && ff >= k_min_frac;
+					float ff = 0.f, zf = 0.f;
+					/* its own arrival checked ( was never ): a valid one also rescues this stance's gone arrival ( alt ) */
+					e.flip = crossing( f.top, s.o.z + ( s.duck ? -9.f : 9.f ), s.v.z, hf.maxs.z * 0.5f, w.pin, w.dt, kf, ff, &zf ) && kf >= 2 &&
+					         ff >= k_min_frac && arrives_on( f, hf, kf, ff, zf );
+					flip_ok = e.flip && gone[ i ];
 				}
 				/* the ledge ends before you get there ( no stance change reaches it ): no owned bonus, out of the pick */
 				e.under = under;
@@ -1064,6 +1151,35 @@ namespace n_es
 			m.arrive       = mk( s.o.x + s.v.x * ta, s.o.y + s.v.y * ta, f.top );
 			m.arrive_ok    = true;
 		}
+		/* edge surf > texture bug, the chain hold: the seam is still coming and this ledge further down wants a guide press now. the press pulls
+		   the hull off the chain face before the seam ( es_tb_lab ET_LEDGE "160 8": S 6 ticks before it, 0 / 64 pinned ). hands off instead, but
+		   only while this ledge keeps a plan AFTER the texture bug pin: the fall restarts there ( the hold's end height, the pin's vz, closing 0 ),
+		   the same planners must reach the ledge from that START. a ledge the feet meet before the seam, or too close under it for the way out
+		   ( "120 8": 40u of fall for 8u out ), is flown now like without the chain: texture bug then only takes a proven pin on a guide tick
+		   ( critic 12-02: an unconditional hold landed on every ledge 50..140 under the slab that edge surf alone pinned ) */
+		if ( seam && !e.riding ) {
+			const float zs = m.tb_under - ( s.duck ? 63.f : 72.f ) - 0.5f;
+			int ks         = -1;
+			float fs       = 0.f;
+			bool keep      = f.top < zs - 2.f && crossing( f.top, zs, w.pin, off, w.pin, w.dt, ks, fs ) && ks >= 2;
+			if ( keep ) {
+				es_guide_t gs = e.g > 0.f ? es_guide( e.g - e.hs, e.g, -e.hs, 0.f, vxy, ks, auth, in.turn, in.reach, true, true, w.dt, true )
+				                          : es_guide( e.hs - e.g, 0.f, -1e9f, 0.f, vxy, ks, auth, in.turn, in.reach, true, true, w.dt, true );
+				if ( gs.act == 'F' && e.g > 0.f )
+					gs = es_late( e.g - e.hs, 0.f, vxy, ks, auth, in.turn, w.dt );
+				keep = gs.act != 'F';
+			}
+			if ( keep ) {
+				m.act = 'Y';
+				if ( w.debug ) {
+					char buf[ 192 ];
+					snprintf( buf, sizeof( buf ), "ESURF: chain hold top=%.4f under=%.4f feet=%.3f vz=%.2f duck=%d next top=%.4f gap=%.3e kc=%d", m.tb_face.top, m.tb_under, s.o.z,
+					          s.v.z, s.duck ? 1 : 0, f.top, e.g, ks );
+					w.note( 'Y', buf );
+				}
+				return r;
+			}
+		}
 
 		char why = '-';
 		const auto log = [ & ]( const char act ) {
@@ -1085,9 +1201,14 @@ namespace n_es
 			m.face     = f;
 			m.sent_pin = pin;
 			m.act      = act;
-			if ( pin )
+			if ( pin ) {
+				m.tb_chain       = in.chain;
+				m.tb_face        = f;
+				m.tb_under_tried = false;
+				m.tb_seam_done   = false;
 				if ( bad_t* b = bad_of( m, f, s.duck ) )
 					b->fails = 0;
+			}
 			log( act );
 			return r;
 		};
@@ -1278,6 +1399,15 @@ namespace n_es
 		if ( !e.fly && !e.mine )
 			return let_go( 'n' );
 
+		/* a guide act's press: D = a turn by v, L past what a press reaches ( 30 ) = its turn, else the closing v */
+		const auto guide_mv = [ & ]( const char act, const float v, const float a, const bool duck ) {
+			if ( act == 'D' )
+				return turn( w, f, s.v, v, duck );
+			if ( act == 'L' && v > std::max( e.cl, std::min( e.cl + a, 30.f ) ) )
+				return turn( w, f, s.v, v - e.cl, duck );
+			return press( w, f, e.cl, v, duck );
+		};
+
 		/* act T: prop crossing too low over the top, the other stance crosses 2u+ over it: this tick's guide press with the duck flipped, flown.
 		   the flipped stance must hold a plan from there ( log 11-29 nuke curb: T 12u out closing 207, ducked 1/3 authority had none: Y why=g,
 		   stood back up, parked too late to flip again ). standing brakes 3x harder: it ducks once that parks, or on its last ticks ( before this
@@ -1286,7 +1416,9 @@ namespace n_es
 			const bool d    = !s.duck;
 			const hull_t hf = w.hull( d );
 			const float af  = w.k_acc * w.max_speed * ( d ? k_duck_crop : 1.f );
-			const mv_t q    = e.act == 'D' ? turn( w, f, s.v, e.v, d ) : press( w, f, e.cl, e.act == 'F' ? 0.f : e.v, d );
+			/* the plan's own move with the duck flipped: an L past a press's reach is its turn ( a plain press stopped short = behind the profile ).
+			   reach = the flipped press's ( af ) with delta strafe on, else this stance's ( L never planned past it: no turn you turned off ) */
+			const mv_t q    = guide_mv( e.act, e.act == 'F' ? 0.f : e.v, in.turn > 0.f ? af : auth, d );
 			w.reset( );
 			const st_t e1  = w.sim( q );
 			const float g1 = gap( f, e1.o, hf ), c1 = closing( f, e1.v );
@@ -1333,14 +1465,6 @@ namespace n_es
 			return own( 'K', press( w, f, e.cl, std::clamp( ( e.g - e.hs ) / w.dt, -auth, auth ), s.duck ), false );
 		}
 
-		/* a guide act's press: D = a turn by v, L past what a press reaches ( 30 ) = its turn, else the closing v */
-		const auto guide_mv = [ & ]( const char act, const float v, const float a, const bool duck ) {
-			if ( act == 'D' )
-				return turn( w, f, s.v, v, duck );
-			if ( act == 'L' && v > std::max( e.cl, std::min( e.cl + a, 30.f ) ) )
-				return turn( w, f, s.v, v - e.cl, duck );
-			return press( w, f, e.cl, v, duck );
-		};
 		/* act Q: the standing plan's press with the duck let go, flown: it must END standing, airborne, beside the face, the standing guide still
 		   holding a plan from there */
 		if ( e.upq && w.sims_left( ) > 1 ) {

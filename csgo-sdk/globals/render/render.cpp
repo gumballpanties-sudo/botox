@@ -434,6 +434,10 @@ static int font_text_flags( const std::vector< bool >& font_flags )
    build kept the boot set = one 11 px face for every font. build worker only */
 static bool s_font_lean = false;
 
+/* device texture cap, GetDeviceCaps at init ( 0 = unread ). the 4096 wide main atlas is ~8500 tall: a card capped at 8192
+   ( intel igpus ) refused it every try = old atlas kept, then a Reset left no texture = every glyph a solid box */
+static std::atomic< int > s_tex_max_w{ 0 }, s_tex_max_h{ 0 };
+
 /* merge system fallback fonts into the last added font so non-ascii names render, not '?'. call right
    after the owning AddFont*; size + builder_flags must match the base font. */
 static void merge_extended_glyphs( ImFontAtlas* atlas, const float size, const unsigned int builder_flags, e_glyph_tier tier )
@@ -576,8 +580,10 @@ static bool build_fonts( font_set_t& set, const font_request_t& request )
 	ImFontAtlas* const atlas = set.m_atlas = IM_NEW( ImFontAtlas )( );
 	ImFont** const fonts     = set.m_fonts;
 
-	/* merged blocks make the atlas wide: cap it so the driver never refuses the texture, no pow2 height */
-	atlas->TexDesiredWidth = 4096;
+	/* merged blocks make the atlas wide: cap it so the driver never refuses the texture, no pow2 height. card under 16384 tall
+	   = go as wide as it allows ( 8192 halves the height ) */
+	const int max_w = s_tex_max_w.load( ), max_h = s_tex_max_h.load( );
+	atlas->TexDesiredWidth = max_w > 0 && max_h > 0 && max_h < 16384 ? std::min( max_w, 8192 ) : 4096;
 	atlas->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight | ImFontAtlasFlags_BotoxPixelSlot;
 
 	ImFontConfig verdana_font_config = { };
@@ -929,6 +935,12 @@ static bool build_fonts( font_set_t& set, const font_request_t& request )
 	if ( !ImGuiFreeType::BuildFontAtlas( atlas, 0x0 ) )
 		return false;
 
+	/* still over the cap: CreateTexture can never take it, the worker bakes lean instead */
+	if ( max_w > 0 && max_h > 0 && ( atlas->TexWidth > max_w || atlas->TexHeight > max_h ) ) {
+		std::snprintf( g_ft_build_fail, sizeof( g_ft_build_fail ), "atlas %dx%d over device max %dx%d", atlas->TexWidth, atlas->TexHeight, max_w, max_h );
+		return false;
+	}
+
 	draw_at_size( fonts[ e_font_names::font_name_aventum_verdana_14 ], 12.f );
 	return true;
 }
@@ -960,7 +972,8 @@ static void build_fonts_worker( const font_request_t request )
 	if ( tight )
 		std::snprintf( g_ft_build_fail, sizeof( g_ft_build_fail ), "address space low" );
 	bool built = !tight && font_build_caught( [ & ] { return build_fonts( *set, request ); } );
-	if ( !built && ( tight || std::strncmp( g_ft_build_fail, "pixel alloc failed", 18 ) == 0 || std::strncmp( g_ft_build_fail, "threw", 5 ) == 0 ) ) {
+	if ( !built && ( tight || std::strncmp( g_ft_build_fail, "pixel alloc failed", 18 ) == 0 || std::strncmp( g_ft_build_fail, "threw", 5 ) == 0 ||
+	                 std::strncmp( g_ft_build_fail, "atlas", 5 ) == 0 ) ) {
 		const std::string full_fail = g_ft_build_fail;
 		IM_DELETE( set->m_atlas );
 		*set        = font_set_t{ };
@@ -2000,6 +2013,11 @@ void n_render::impl_t::on_end_scene( const std::function< void( ) >& under, cons
 		ImGui_ImplWin32_Init( g_input.m_window );
 		ImGui_ImplDX9_Init( device );
 
+		if ( D3DCAPS9 caps{ }; SUCCEEDED( device->GetDeviceCaps( &caps ) ) ) {
+			s_tex_max_w = static_cast< int >( caps.MaxTextureWidth );
+			s_tex_max_h = static_cast< int >( caps.MaxTextureHeight );
+		}
+
 		if ( !g_render.m_terrorist_avatar )
 			D3DXCreateTextureFromFileInMemory( device, &terrorist_avatar_data, sizeof( terrorist_avatar_data ), &this->m_terrorist_avatar );
 
@@ -2114,6 +2132,18 @@ void n_render::impl_t::on_end_scene( const std::function< void( ) >& under, cons
 
 	const bool running = this->m_font_build_running.load( );
 	const bool pending = this->m_pending_fonts.load( ) != nullptr;
+
+	/* reload start frees the live atlas' pixels: that reload failed ( old set kept ) + a Reset dropped its texture = NewFrame
+	   can't upload it again, every glyph a solid box. bake again, 3 per session so a card that refuses every atlas can't loop */
+	if ( const ImFontAtlas* const live = ImGui::GetIO( ).Fonts; !live->TexID && live->TexReady && !live->TexPixelsAlpha8 && !live->TexPixelsRGBA32 &&
+	                                                             !this->m_reload_fonts && !running && !this->m_uploading_fonts && !pending ) {
+		static int s_heals = 0;
+		if ( s_heals < 3 ) {
+			++s_heals;
+			this->m_reload_fonts = true;
+			botox_dbg_log( "FONT: live atlas lost texture + pixels, rebuild %d/3", s_heals );
+		}
+	}
 
 	if ( this->m_reload_fonts && ( running || this->m_uploading_fonts || pending ) ) {
 		static auto s_said = std::chrono::steady_clock::time_point{ };

@@ -96,6 +96,15 @@ namespace
 	constexpr float k_flush_ends[ ]  = { 1.f, 2.f, 0.f };
 	constexpr float k_flush_calib    = 1.f;  /* away wish of the read sim, 4x your speed off the face when that is more */
 	constexpr float k_flush_wish     = 30.f; /* sv_air_max_wishspeed: past it the accel is not one line */
+	/* flush dither ( lab FL_FRDITH, 12-02 ): the face is tilted, so the gap float grid's phase rides nx * x and the landing float's trace
+	   rounds per x float too. lab brushY falls: 52% of the lip window presses were clipped at the face, 18% ended in the window with no
+	   ground. the half float press again with a hair of along wish ( 1, 2 .. wish units against your along speed, at rest +-1, +-2 =
+	   END x a few floats over, ~0.2 u/s a unit ), sent only when it lands. brushY sub grid first / rows 54 / 77 -> 69 / 103, online
+	   31 / 43 -> 47 / 71, speed lost same, +5 sims a tick ( worst +8 ). 8 tries = the same catches. known waste: a START still closing on
+	   the face ( flush_wish's addspeed branch ) and along speed 1..2 u/s = some dead tries */
+	constexpr int k_flush_dither     = 4;
+	constexpr float k_flush_dstep    = 1.f;
+	constexpr float k_jump_vz        = 100.f; /* a hop that ever rose this fast left the ground with a jump ( logged jumps 216+, a walk off <= 0 ) */
 	/* unfreeze ( lab P88 ): the end must clear the face by DIST_EPSILON 1/32 ( wish 5 = 0.015u stays allsolid ), 30 = 0.088u, full = 0.47u */
 	constexpr float k_free_wish[ ]   = { 30.f, 450.f };
 	constexpr float k_free_off[ ]    = { 0.f, 45.f, -45.f, 90.f, -90.f, 135.f, -135.f, 180.f };
@@ -104,7 +113,7 @@ namespace
 		wc_land, wc_flip, wc_pin_catch, wc_hold, wc_park, wc_keys, wc_along, wc_own, wc_leave, wc_aa_leave, wc_exit, wc_exit_none, wc_far, wc_rise,
 		wc_scan_cut, wc_cut, wc_div, wc_div_stomp, wc_stomp, wc_yield, wc_ramp, wc_skip, wc_jump_back, wc_jump_strip, wc_as_take, wc_pin_miss,
 		wc_park_keep, wc_away, wc_robust, wc_spot, wc_spot_sims, wc_hold_land, wc_low, wc_leave_hang, wc_seam, wc_seam_park, wc_pin_flip, wc_st_job, wc_st_pick,
-		wc_st_tick, wc_st_sims, wc_st_pre, wc_st_pre_drop, wc_wig, wc_hold_along, wc_frozen, wc_free, wc_exit_mem, wc_unglue, wc_cmiss_land, wc_cmiss_flip, wc_cmiss_pinc, wc_commit, wc_follow, wc_follow_land, wc_follow_off, wc_margin, wc_flush, wc_ticks, wc_sims, wc_max
+		wc_st_tick, wc_st_sims, wc_st_pre, wc_st_pre_drop, wc_wig, wc_hold_along, wc_frozen, wc_free, wc_exit_mem, wc_unglue, wc_cmiss_land, wc_cmiss_flip, wc_cmiss_pinc, wc_commit, wc_follow, wc_follow_land, wc_follow_off, wc_margin, wc_flush, wc_dither, wc_fall_land, wc_ticks, wc_sims, wc_max
 	};
 	int s_count[ wc_max ]{ };
 	long long s_us = 0ll, s_us_worst = 0ll;
@@ -250,11 +259,11 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 	if ( const unsigned long long now = GetTickCount64( ); now >= s_log_next ) {
 		s_log_next = now + 1000ull;
 		if ( s_count[ wc_ticks ] || s_count[ wc_yield ] || s_count[ wc_ramp ] || s_count[ wc_skip ] )
-			botox_dbg_log( "WC: land=%d flip=%d pinc=%d hold=%d park=%d keys=%d along=%d own=%d leave=%d aa=%d exit=%d/%d far=%d rise=%d scut=%d cut=%d div=%d/%d stomp=%d yield=%d ramp=%d skip=%d jump back=%d strip=%d as=%d miss=%d pk=%d away=%d robust=%d spot=%d/%d hland=%d low=%d lhang=%d seam=%d/%d pflip=%d steer=%d/%d/%d ssims=%d pre=%d/%d wig=%d holda=%d free=%d/%d xmem=%d glue=%d cmiss=%d/%d/%d fol=%d/%d/%d/%d mgn=%d flush=%d ticks=%d sims=%d us=%lld worst=%lld",
+			botox_dbg_log( "WC: land=%d flip=%d pinc=%d hold=%d park=%d keys=%d along=%d own=%d leave=%d aa=%d exit=%d/%d far=%d rise=%d scut=%d cut=%d div=%d/%d stomp=%d yield=%d ramp=%d skip=%d jump back=%d strip=%d as=%d miss=%d pk=%d away=%d robust=%d spot=%d/%d hland=%d low=%d lhang=%d seam=%d/%d pflip=%d steer=%d/%d/%d ssims=%d pre=%d/%d wig=%d holda=%d free=%d/%d xmem=%d glue=%d cmiss=%d/%d/%d fol=%d/%d/%d/%d mgn=%d flush=%d dith=%d fall=%d ticks=%d sims=%d us=%lld worst=%lld",
 			               s_count[ wc_land ], s_count[ wc_flip ], s_count[ wc_pin_catch ], s_count[ wc_hold ], s_count[ wc_park ], s_count[ wc_keys ],
 			               s_count[ wc_along ], s_count[ wc_own ], s_count[ wc_leave ], s_count[ wc_aa_leave ], s_count[ wc_exit ], s_count[ wc_exit_none ], s_count[ wc_far ],
 			               s_count[ wc_rise ], s_count[ wc_scan_cut ], s_count[ wc_cut ], s_count[ wc_div ], s_count[ wc_div_stomp ], s_count[ wc_stomp ], s_count[ wc_yield ], s_count[ wc_ramp ], s_count[ wc_skip ],
-			               s_count[ wc_jump_back ], s_count[ wc_jump_strip ], s_count[ wc_as_take ], s_count[ wc_pin_miss ], s_count[ wc_park_keep ], s_count[ wc_away ], s_count[ wc_robust ], s_count[ wc_spot ], s_count[ wc_spot_sims ], s_count[ wc_hold_land ], s_count[ wc_low ], s_count[ wc_leave_hang ], s_count[ wc_seam ], s_count[ wc_seam_park ], s_count[ wc_pin_flip ], s_count[ wc_st_job ], s_count[ wc_st_pick ], s_count[ wc_st_tick ], s_count[ wc_st_sims ], s_count[ wc_st_pre ], s_count[ wc_st_pre_drop ], s_count[ wc_wig ], s_count[ wc_hold_along ], s_count[ wc_free ], s_count[ wc_frozen ], s_count[ wc_exit_mem ], s_count[ wc_unglue ], s_count[ wc_cmiss_land ], s_count[ wc_cmiss_flip ], s_count[ wc_cmiss_pinc ], s_count[ wc_commit ], s_count[ wc_follow ], s_count[ wc_follow_land ], s_count[ wc_follow_off ], s_count[ wc_margin ], s_count[ wc_flush ], s_count[ wc_ticks ], s_count[ wc_sims ], s_us,
+			               s_count[ wc_jump_back ], s_count[ wc_jump_strip ], s_count[ wc_as_take ], s_count[ wc_pin_miss ], s_count[ wc_park_keep ], s_count[ wc_away ], s_count[ wc_robust ], s_count[ wc_spot ], s_count[ wc_spot_sims ], s_count[ wc_hold_land ], s_count[ wc_low ], s_count[ wc_leave_hang ], s_count[ wc_seam ], s_count[ wc_seam_park ], s_count[ wc_pin_flip ], s_count[ wc_st_job ], s_count[ wc_st_pick ], s_count[ wc_st_tick ], s_count[ wc_st_sims ], s_count[ wc_st_pre ], s_count[ wc_st_pre_drop ], s_count[ wc_wig ], s_count[ wc_hold_along ], s_count[ wc_free ], s_count[ wc_frozen ], s_count[ wc_exit_mem ], s_count[ wc_unglue ], s_count[ wc_cmiss_land ], s_count[ wc_cmiss_flip ], s_count[ wc_cmiss_pinc ], s_count[ wc_commit ], s_count[ wc_follow ], s_count[ wc_follow_land ], s_count[ wc_follow_off ], s_count[ wc_margin ], s_count[ wc_flush ], s_count[ wc_dither ], s_count[ wc_fall_land ], s_count[ wc_ticks ], s_count[ wc_sims ], s_us,
 			               s_us_worst );
 		for ( int& c : s_count )
 			c = 0;
@@ -270,10 +279,18 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 		m_holding = false;
 		return;
 	}
+	// the ground / jump reads below want this cmd's START: a feature before us may leave the entity on a sim END ( a sim that lands a
+	// tick early would clear the jump hop mid hop = the low ledge rule off for a jump )
+	g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
 	if ( local->get_flags( ) & fl_onground )
 		m_ground_cmd = cmd->m_command_number, m_steer.valid = m_steer.steer = false;
+	// fall grab ( 12-02 ): walked / slid off = no jump this hop, a lip under the floor you left is the catch ( the low ledge rule is for
+	// jump hops ). jump = the key on a ground tick ( a stripped / pinned jump stays a jump hop ) or a rise past k_jump_vz. lab 3264 falls
+	// along 4 walls: lip grabs 1479 -> 2197
 	if ( local->get_flags( ) & fl_onground )
-		m_ground_z = local->get_abs_origin( ).m_z;
+		m_ground_z = local->get_abs_origin( ).m_z, m_jump_hop = ( cmd->m_buttons & in_jump ) != 0;
+	else if ( local->get_velocity( ).m_z > k_jump_vz )
+		m_jump_hop = true;
 	// key edge: 11-13 log, bind went up 2-5 ticks into every hop ( key held ), no input path drops a held key. vk + style + raw state name it
 	auto& bind     = GET_VARIABLE( g_variables.m_wall_climb_key, key_bind_t );
 	const bool key = g_input.check_input( &bind );
@@ -300,6 +317,7 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 	const c_vector origin    = local->get_abs_origin( );
 	const c_vector start_vel = local->get_velocity( );
 	const bool on_ground     = ( local->get_flags( ) & fl_onground ) != 0;
+	const bool start_ducking = ( local->get_flags( ) & fl_ducking ) != 0; /* WC T fd=: the hull you really have ( 12-01 log: d= is the key ) */
 	const float friction     = std::max( local->get_surface_friction( ), 0.01f );
 	const float stamina      = local->get_stamina( );
 	const c_vector mins = collideable->get_obb_mins( ), maxs = collideable->get_obb_maxs( );
@@ -1185,7 +1203,9 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 				if ( !sim( c, last ) )
 					return -1;
 				if ( last.m_flags & fl_onground ) {
-					if ( last.m_origin.m_z < m_ground_z - k_low_ledge ) {
+					// fall hop: only an unduck flip stays your keys ( feet 9 lower = the floor you reach anyway, ticks early ); a duck flip or your own
+					// stance lands only where your keys do not = a lip
+					if ( ( m_jump_hop || ( flip && user_duck ) ) && last.m_origin.m_z < m_ground_z - k_low_ledge ) {
 						++s_count[ wc_low ];
 						branch = "low";
 						return 1;
@@ -1200,6 +1220,7 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 					landed     = true;
 					catch_kind = flip ? 2 : 1;
 					++s_count[ wc_land ];
+					s_count[ wc_fall_land ] += last.m_origin.m_z < m_ground_z - k_low_ledge;
 					s_count[ wc_flip ] += flip;
 					branch = flip ? "land_flip" : "land";
 					botox_dbg_log( "WC LAND: duck=%d fwd=%.5f side=%.5f z=%.3f vz=%.2f n=%.3f,%.3f,%.3f disp=%d", ( c.m_buttons & in_duck ) != 0, c.m_forward_move,
@@ -1271,6 +1292,18 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 					if ( const float w = flush_wish( duck, k, 0.5 * fr_u * k_flush_ends[ j ] ); w != FLT_MAX ) {
 						r = test( with( wall_yaw, w, duck ), pass != 0, false );
 						s_count[ wc_flush ] += r > 0 && landed;
+					}
+				// flush dither ( k_flush_dither ): the half float press, END x a few floats over
+				if ( const float w0 = flush_wish( duck, k, 0.5 * fr_u ); w0 != FLT_MAX )
+					for ( int d = 0; d < k_flush_dither && !rising && !r; ++d ) {
+						// a cut here leaves the margin park its one sim ( the ladder's own cut check ends the scan )
+						if ( scan_cut( ) )
+							break;
+						// a wish with your along speed has addspeed <= 0 = no accel, rung 0 again: every try leans against it, at rest both sides
+						const float a = seam_on ? ( along0 < 0.f ? 1.f : -1.f ) * k_flush_dstep * static_cast< float >( d + 1 )
+						                        : ( d & 1 ? -1.f : 1.f ) * k_flush_dstep * static_cast< float >( d / 2 + 1 );
+						r             = test( with( wall_yaw + rad2deg( std::atan2f( a, w0 ) ), std::sqrtf( w0 * w0 + a * a ), duck ), pass != 0, false );
+						s_count[ wc_dither ] += r > 0 && landed;
 					}
 				if ( !r && margin_on && !pass )
 					if ( const float w = flush_wish( duck, k, static_cast< double >( park_margin ) + fr_u ); w != FLT_MAX )
@@ -1497,7 +1530,7 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 				read_out( o );
 				m_viz.path[ m_viz.path_n++ ] = o.m_origin;
 				if ( o.m_flags & fl_onground ) {
-					m_viz.lands = o.m_origin.m_z > m_ground_z + k_land_above;
+					m_viz.lands = o.m_origin.m_z > m_ground_z + k_land_above || ( !m_jump_hop && catching );
 					m_viz.land  = o.m_origin;
 					break;
 				}
@@ -1520,13 +1553,13 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 			raw( *cmd, s );
 		else
 			s = u;
-		botox_dbg_log( "WC T: %s g=%d n=%.2f,%.2f disp=%d gp=%.5f xy=%.1f u=%.1f/%.1f/%d s=%.1f/%.1f/%d fs=%.9g,%.9g->%.9g,%.9g j=%d/%d d=%d/%d sims=%d%s org=%.9g,%.9g,%.9g vel=%.9g,%.9g,%.9g yaw=%.9g gz=%.3f",
+		botox_dbg_log( "WC T: %s g=%d n=%.2f,%.2f disp=%d gp=%.5f xy=%.1f u=%.1f/%.1f/%d s=%.1f/%.1f/%d fs=%.9g,%.9g->%.9g,%.9g j=%d/%d d=%d/%d sims=%d%s org=%.9g,%.9g,%.9g vel=%.9g,%.9g,%.9g yaw=%.9g gz=%.3f fd=%d jh=%d",
 		               branch, on_ground, wall_n.m_x, wall_n.m_y, disp_wall ? 1 : 0, face_gap( origin, wall_n, wall_tr.m_plane.m_distance, user_duck ),
 		               start_vel.length_2d( ), u.m_vel.length_2d( ), u.m_vel.m_z,
 		               ( u.m_flags & fl_onground ) != 0, s.m_vel.length_2d( ), s.m_vel.m_z, ( s.m_flags & fl_onground ) != 0, keys.m_forward_move, keys.m_side_move,
 		               cmd->m_forward_move, cmd->m_side_move, ( keys.m_buttons & in_jump ) != 0, ( cmd->m_buttons & in_jump ) != 0, user_duck,
 		               ( cmd->m_buttons & in_duck ) != 0, sims, was_cut ? " CUT" : "", origin.m_x, origin.m_y, origin.m_z, start_vel.m_x, start_vel.m_y,
-		               start_vel.m_z, keys.m_view_point.m_y, m_ground_z );
+		               start_vel.m_z, keys.m_view_point.m_y, m_ground_z, start_ducking, m_jump_hop );
 		if ( !as_steers ) {
 			m_pred_cmd     = cmd->m_command_number;
 			m_pred_org     = s.m_origin;
@@ -1647,7 +1680,7 @@ void n_wall_climb::impl_t::render( )
 		if ( m_viz.path_n > 1 )
 			dot( m_viz.path[ m_viz.path_n - 1 ], m_viz.lands ? 5.f : 3.f, m_viz.lands ? green : color );
 		if ( m_viz.lands )
-			label( m_viz.land + c_vector( 0.f, 0.f, 8.f ), std::format( "+{:.0f}", m_viz.land.m_z - m_ground_z ), green );
+			label( m_viz.land + c_vector( 0.f, 0.f, 8.f ), std::format( "{:+.0f}", m_viz.land.m_z - m_ground_z ), green );
 		return;
 	}
 

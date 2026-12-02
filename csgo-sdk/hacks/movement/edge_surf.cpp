@@ -291,6 +291,30 @@ namespace
 	n_es::mem_t s_mem{ };
 	float s_viz_time  = -1.f;
 	bool s_viz_pinned = false;
+	/* edge surf > texture bug, this cmd: the chain is live ( option, your own key, a ledge pin sent this fall ) / the tick we own is one a proven
+	   texture bug pin may take ( n_es::chain_yields ) */
+	bool s_chain_now = false, s_yields_now = false;
+}
+
+/* texturebug.cpp, after edge_surf_online: true = the edge surf key arms texture bug this cmd ( "texture bug after" ) */
+bool edge_surf_tb_chain( )
+{
+	return s_chain_now;
+}
+
+bool edge_surf_yields( )
+{
+	return s_yields_now;
+}
+
+/* a texture bug pin took the tick we owned: our move was never flown. no latch, no final stamp ( it would put our move back over the pin ) */
+void edge_surf_lost_tick( )
+{
+	g_edge_surf_latch_cmd = -1;
+	s_es_sent.cmd         = -1;
+	s_mem.own             = false;
+	g_edge_surf_active    = false;
+	s_viz_pinned          = false;
 }
 
 /* true = edge surf owns this cmd ( tb + head bounce skip it ), pinned = a proven pin, held = nothing after tb may rewrite it */
@@ -299,6 +323,17 @@ bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held )
 	pinned = held = false;
 	c_base_entity* const local = g_ctx.m_local;
 	g_edge_surf_active         = false;
+	s_chain_now = s_yields_now = false;
+	/* a cmd that never got here ( texturebug.cpp returns first on a wall climb catch / a grounded jump trick key, movement skips the whole tb
+	   stage on a ladder / noclip / dead ) may have been the landing: the chain never outlives a gap in the calls ( critic 12-02: a pin, a
+	   landing under the jump bug key, a walk off = texture bug armed by the edge surf key with no pin this fall ) */
+	{
+		static int s_last_cmd = -1;
+		if ( !cmd || s_last_cmd != cmd->m_command_number - 1 )
+			s_mem.tb_chain = false;
+		if ( cmd )
+			s_last_cmd = cmd->m_command_number;
+	}
 	const bool key    = edge_surf_armed( );
 	const bool esurf  = edge_surf_eb_armed( );
 	const bool guide  = !key && eb_guide_armed( );
@@ -330,8 +365,10 @@ bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held )
 	}
 	const bool debug   = GET_VARIABLE( g_variables.m_debug_log, bool );
 	const float pin    = g_prediction.get_engine_target_predict_z_velocity( );
-	/* our own proven prop pin may END a hair off the pin's vz ( n_es::k_vz_near ): a pin START here too, the core rides it */
-	const bool near_ok = s_mem.sent_pin && s_mem.cmd == cmd->m_command_number - 1 && s_mem.face.prop;
+	/* our own proven prop pin may END a hair off the pin's vz ( n_es::k_vz_near ): a pin START here too, the core rides it. edgesurf on eb: its
+	   search takes a prop's near pin too ( edge_surf_eb_end ): that START is a pin START = the takeover ( hands off like an exact prop eb end ),
+	   never the guide reading a fresh fall ( miss mark + 1 tick shove, critic 12-01 ) */
+	const bool near_ok = esurf || ( s_mem.sent_pin && s_mem.cmd == cmd->m_command_number - 1 && s_mem.face.prop );
 	const bool pin_now = std::fabsf( start.m_velocity.m_z - pin ) < ( near_ok ? n_es::k_vz_near : 1e-3f );
 	/* eb key alone: a fresh pin START ( an edgebug just ended, its plan spent ) or our chain, nothing else. the guide: any fall with no eb / edge catch /
 	   edge skip plan live ( eb yields to those too ), except where edgesurf on eb rides: a pinned START, then that chain until it lets go ( the lift ) */
@@ -402,7 +439,11 @@ bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held )
 			in.keys      = in.user.wish > 0.f;
 		}
 	}
+	/* "texture bug after": your own key only ( eb paths + air align's ledge handoff end at their pin ) */
+	in.chain            = GET_VARIABLE( g_variables.m_edge_surf_texture_bug, bool ) && edge_surf_key_down( );
 	const n_es::out_t r = n_es::tick( w, s_mem, cmd->m_command_number, in );
+	s_chain_now         = in.chain && s_mem.tb_chain;
+	s_yields_now        = n_es::chain_yields( r );
 	w.reset( );
 	s_viz_time   = g_interfaces.m_global_vars_base->m_real_time;
 	s_viz_pinned = r.pin;
@@ -449,10 +490,15 @@ bool edge_surf_eb_end( bool& lift )
 		return false;
 	const c_vector o = local->get_origin( ), v = local->get_velocity( );
 	const float pin  = g_prediction.get_engine_target_predict_z_velocity( );
-	if ( ( local->get_flags( ) & fl_onground ) || std::fabsf( v.m_z - pin ) >= 1e-3f )
+	const float dvz  = std::fabsf( v.m_z - pin );
+	if ( ( local->get_flags( ) & fl_onground ) || dvz >= n_es::k_vz_near )
 		return false;
+	/* a prop top's hit normal a hair off vertical ENDs the pin at vz = pin + along speed x tilt ( n_es::verdict's k_vz_near ): an eb search
+	   read only the exact one ( 12-01 real prop lab roof trim 2313: -6.2188 at 200 u/s ). near = only on a prop top under the feet */
+	const bool exact  = dvz < 1e-3f;
+	const bool ducked = ( local->get_flags( ) & fl_ducking ) != 0;
 	/* auto crouch off: no air duck lift to plan for */
-	if ( ( local->get_flags( ) & fl_ducking ) || !GET_VARIABLE( g_variables.m_edge_surf_auto_crouch, bool ) )
+	if ( exact && ( ducked || !GET_VARIABLE( g_variables.m_edge_surf_auto_crouch, bool ) ) )
 		return true;
 	es_world_t w( local );
 	w.dt  = g_interfaces.m_global_vars_base->m_interval_per_tick;
@@ -460,8 +506,9 @@ bool edge_surf_eb_end( bool& lift )
 	n_es::st_t s;
 	s.o    = to3( o );
 	s.v    = to3( v );
+	s.duck = ducked;
 	s.walk = true;
-	const n_es::hull_t h = w.hull( false );
+	const n_es::hull_t h = w.hull( ducked );
 	n_es::edge_t c[ n_es::k_cand ];
 	const int nc = n_es::scan( w, s, h, 2.05f, true, c, n_es::k_cand );
 	int best     = -1;
@@ -471,6 +518,8 @@ bool edge_surf_eb_end( bool& lift )
 			bg   = g;
 			best = i;
 		}
+	if ( !exact )
+		return best >= 0 && c[ best ].prop;
 	/* only vphysics: the lift's 9u fall back steps under 2u, its over the top pin needs more */
 	if ( best < 0 || n_es::vphys( c[ best ] ) )
 		return true;

@@ -28,6 +28,10 @@ namespace n_texturebug
 		float m_sent_face_dz = -1e9f;
 		n_tb::wallstrafe::owned_move_t m_owned_move{ };
 		float m_input_forward = 0.f, m_input_side = 0.f, m_input_yaw = 0.f;
+		int m_input_buttons   = 0;
+		/* edge surf > texture bug ( edge_surf.cpp edge_surf_tb_chain ): the edge surf key arms texture bug after its ledge pin. pin only = on top
+		   of an edge surf guide tick: nothing but a proven pin leaves texture_bug */
+		bool m_chain = false, m_chain_pin_only = false;
 	};
 }
 

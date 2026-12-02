@@ -4,6 +4,7 @@
 #include "../../dependencies/imgui/imgui.h"
 #include "../visuals/screen/render_queue.h"
 #include "../visuals/screen/stream_guard.h"
+#include "world_panel.h"
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
@@ -214,8 +215,7 @@ void n_movement::impl_t::dist_calc_render( )
 	const c_color accent = GET_VARIABLE( g_variables.m_accent, c_color );
 	const unsigned int accent_u32 =
 		c_color( static_cast< int >( accent.get< 0 >( ) ), static_cast< int >( accent.get< 1 >( ) ), static_cast< int >( accent.get< 2 >( ) ), 255 ).get_u32( );
-	const unsigned int white = c_color( 255, 255, 255, 255 ).get_u32( );
-	const unsigned int grey  = c_color( 128, 128, 128, 255 ).get_u32( );
+	const unsigned int grey = c_color( 128, 128, 128, 255 ).get_u32( );
 
 	const auto add_text = [ & ]( float x, float y, const char* str, unsigned int color ) {
 		text_draw_object_t text;
@@ -269,18 +269,9 @@ void n_movement::impl_t::dist_calc_render( )
 
 	const auto marker = [ & ]( const c_vector_2d& p, const char* letter, const char* label ) {
 		constexpr float radius = 11.f;
-		filled_circle_draw_object_t filled;
-		filled.m_center = p;
-		filled.m_radius = radius;
-		filled.m_color  = c_color( 0, 0, 0, 255 ).get_u32( );
-		g_render.m_draw_data.emplace_back( e_draw_type::draw_type_filled_circle, std::make_any< filled_circle_draw_object_t >( filled ) );
-		circle_draw_object_t outline;
-		outline.m_center = p;
-		outline.m_radius = radius;
-		outline.m_color  = accent_u32;
-		g_render.m_draw_data.emplace_back( e_draw_type::draw_type_circle, std::make_any< circle_draw_object_t >( outline ) );
+		n_world_panel::enqueue_dot( p, radius, accent_u32 );
 		add_text( p.m_x - text_w( letter ) * 0.5f, p.m_y - font->FontSize * 0.5f - 1.f, letter, accent_u32 );
-		add_text( p.m_x - text_w( label ) * 0.5f, p.m_y - radius - font->FontSize - 3.f, label, white );
+		n_world_panel::enqueue( p, label, { }, 1.f, true, radius + 4.f );
 	};
 	if ( on_a )
 		marker( sa, "A", "takeoff" );
@@ -292,19 +283,24 @@ void n_movement::impl_t::dist_calc_render( )
 	c_vector_2d mid{ };
 	if ( !g_render.world_to_screen( ( data.a + data.b ) * 0.5f, mid ) )
 		return;
-	char lines[ 3 ][ 96 ]{ };
-	sprintf_s( lines[ 0 ], "%.1f block   dz %+.1f", data.block, data.dz );
-	const auto verdict = [ & ]( char* out, const char* name, const float max ) {
-		if ( max < 0.f )
-			sprintf_s( out, 96, "%s: no ( too high )", name );
-		else
-			sprintf_s( out, 96, "%.1f %s: %s ( max %.1f )", data.block, name, data.block <= max ? "yes" : "no", max );
+	char buf[ 64 ]{ };
+	std::vector< n_world_panel::row_t > rows;
+	sprintf_s( buf, "%.1f", data.block );
+	rows.push_back( { "block", buf } );
+	sprintf_s( buf, "%+.1f", data.dz );
+	rows.push_back( { "dz", buf } );
+	const auto verdict = [ & ]( const char* name, const float max ) {
+		if ( max < 0.f ) {
+			rows.push_back( { name, "no ( too high )", n_world_panel::tone_grey } );
+			return;
+		}
+		const bool yes = data.block <= max;
+		sprintf_s( buf, "%s ( max %.1f )", yes ? "yes" : "no", max );
+		rows.push_back( { name, buf, yes ? n_world_panel::tone_accent : n_world_panel::tone_grey } );
 	};
-	verdict( lines[ 1 ], "lj", data.lj_max );
-	verdict( lines[ 2 ], "jb", data.jb_max );
-	for ( int i = 0; i < 3; i++ )
-		add_text( mid.m_x - text_w( lines[ i ] ) * 0.5f, mid.m_y + 8.f + i * ( font->FontSize + 2.f ), lines[ i ],
-		          i == 0 ? white : std::strstr( lines[ i ], ": yes" ) ? accent_u32 : grey );
+	verdict( "lj", data.lj_max );
+	verdict( "jb", data.jb_max );
+	n_world_panel::enqueue( mid, "distance", std::move( rows ), 1.f, false );
 }
 
 /* ---- floor level ---- */
@@ -551,17 +547,14 @@ void n_movement::impl_t::floor_level_render( )
 	if ( !GET_VARIABLE( g_variables.m_floor_level, bool ) || !data.on || !g_ctx.m_local )
 		return;
 
-	auto* font = g_render.m_fonts[ e_font_names::font_name_verdana_11 ];
 	c_vector_2d mid{ };
-	if ( !font || !g_render.world_to_screen( data.center, mid ) )
+	if ( !g_render.world_to_screen( data.center, mid ) )
 		return;
-	text_draw_object_t text;
-	text.m_text       = floor_level_readout( data.lo, data.hi, data.mean );
-	text.m_font       = font;
-	text.m_position   = c_vector_2d( mid.m_x - font->CalcTextSizeA( font->FontSize, FLT_MAX, 0.f, text.m_text.c_str( ) ).x * 0.5f, mid.m_y + 8.f );
-	text.m_color      = c_color( 255, 255, 255, 255 ).get_u32( );
-	text.m_draw_flags = text_flag_dropshadow;
-	g_render.m_draw_data.emplace_back( e_draw_type::draw_type_text, std::make_any< text_draw_object_t >( text ) );
+	char lo[ 32 ]{ }, hi[ 32 ]{ }, mean[ 32 ]{ };
+	sprintf_s( lo, "%.3f", data.lo );
+	sprintf_s( hi, "%.3f", data.hi );
+	sprintf_s( mean, "%.3f", data.mean );
+	n_world_panel::enqueue( mid, "floor level", { { "lowest", lo }, { "highest", hi }, { "mean", mean } }, 1.f, false );
 }
 
 using floor_level_mesh_t = std::vector< n_movement::impl_t::floor_level_vertex_t >;

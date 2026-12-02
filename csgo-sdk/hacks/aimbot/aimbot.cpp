@@ -742,9 +742,6 @@ namespace
 		return trigger_box_on( bullet.m_enter_trace.m_hit_group, config );
 	}
 
-	/* crosshair-nearest box and the box the lock holds keep it unless another lands this much more ( head taps, no head <-> chest flick ) */
-	constexpr float k_hc_keep       = 0.1f;
-	constexpr int k_hc_candidates   = 12;
 	/* grimv5 target_candidate_grace / target_death_event_grace, s */
 	constexpr float k_lock_grace      = 0.15f;
 	constexpr float k_lock_death_wait = 0.10f;
@@ -768,9 +765,6 @@ namespace
 		bool m_live         = true;
 		bool m_records      = false;
 		int m_only          = 0;
-		int m_prefer_entity = 0;
-		int m_prefer_hitbox = -1;
-        bool m_sticky=false;
 	};
 
     target_t scan_targets(const scan_t& scan) {
@@ -793,11 +787,7 @@ namespace
             auto* records=scan.m_records?g_lagcomp.m_records[index]:nullptr;
             const int count=records?g_ctx.m_max_allocations:0;
             target_t entity_best{};entity_best.m_fov=scan.m_fov;
-            target_t preferred{};preferred.m_fov=scan.m_fov;
-            int prefer=-1;
-            if(scan.m_sticky&&index==scan.m_prefer_entity&&scan.m_prefer_hitbox>=0)
-                for(int slot=0;slot<scan.m_hitboxes.m_count;++slot)if(scan.m_hitboxes.m_boxes[slot]==scan.m_prefer_hitbox)prefer=slot;
-            auto consider=[&](int slot,n_lagcomp::impl_t::record_t* record,matrix3x4_t* matrix,const c_vector& origin,target_t& pick,bool any_fov){
+            auto consider=[&](int slot,n_lagcomp::impl_t::record_t* record,matrix3x4_t* matrix,const c_vector& origin,target_t& pick){
                 const int hitbox=scan.m_hitboxes.m_boxes[slot];const bool lethal=slot>=scan.m_lethal_from;
                 if(hitbox<0||hitbox>=resolver.m_set->m_hit_boxes)return false;
                 const auto* box=resolver.m_set->get_hitbox(hitbox);
@@ -806,7 +796,7 @@ namespace
                 if(position.is_zero()||!position.is_valid()||position.dist_to_squared(origin)>160.f*160.f)return false;
                 auto angle=g_math.calculate_angle(eye,position);angle-=punch;
                 const float fov=n_lumia_aim::calculate_fov(scan.m_scorer.m_view,angle);
-                if(!std::isfinite(fov)||fov>scan.m_fov||(!any_fov&&pick.m_entity&&fov>=pick.m_fov))return false;
+                if(!std::isfinite(fov)||fov>scan.m_fov||(pick.m_entity&&fov>=pick.m_fov))return false;
                 bool valid=false;
                 const float health=float(entity->get_health());
                 if(record){
@@ -823,41 +813,20 @@ namespace
                 pick={entity,record,hitbox,position,fov};
                 return true;
             };
-            // wide cone: on the picked pose aim at the enabled box most of the cone lands on ( 10-09 hit share )
-            auto refine=[&](target_t& pick){
-                if(!pick.m_entity||!scan.m_cone.wide())return;
-                auto* matrix=pick.m_record?pick.m_record->m_matrix:live;
-                const auto origin=pick.m_record?pick.m_record->m_vec_origin:entity->get_origin();
-                capsules_t body{};body.build(resolver,matrix);
-                const float fov=pick.m_fov;
-                pick.m_hc=hit_chance(body,eye,pick.m_position,scan.m_cone);
-                float best_score=pick.m_hc+k_hc_keep;
-                for(int slot=0;slot<scan.m_hitboxes.m_count;++slot){
-                    const int hitbox=scan.m_hitboxes.m_boxes[slot];
-                    if(hitbox==pick.m_hitbox||hitbox<0||hitbox>=resolver.m_set->m_hit_boxes)continue;
-                    const auto position=resolver.position(hitbox,matrix);
-                    if(position.is_zero()||!position.is_valid())continue;
-                    const float hc=hit_chance(body,eye,position,scan.m_cone);
-                    const float score=hc+(index==scan.m_prefer_entity&&hitbox==scan.m_prefer_hitbox?k_hc_keep:0.f);
-                    if(score<=best_score)continue;
-                    target_t moved{};
-                    if(!consider(slot,pick.m_record,matrix,origin,moved,true))continue;
-                    pick=moved;pick.m_hc=hc;best_score=score;
-                }
-                pick.m_fov=fov;
-            };
+            // simple pick ( delusional style ): enabled box nearest the crosshair, over live + every usable record
             for(int pose=live_ready?-1:0;pose<count;++pose){
                 auto* record=pose<0?nullptr:&records[pose];
                 if(record&&!g_lagcomp.usable(entity,record->m_sim_time))continue;
                 auto* matrix=record?record->m_matrix:live;
                 const auto origin=record?record->m_vec_origin:entity->get_origin();
-                // sticky box = nearest pose over live + every record, not the first ring slot
-                if(prefer>=0)consider(prefer,record,matrix,origin,preferred,false);
-                if(!preferred.m_entity)for(int slot=0;slot<scan.m_hitboxes.m_count;++slot)consider(slot,record,matrix,origin,entity_best,false);
+                for(int slot=0;slot<scan.m_hitboxes.m_count;++slot)consider(slot,record,matrix,origin,entity_best);
             }
-            if(preferred.m_entity){refine(preferred);return preferred;}
-            refine(entity_best);
-            if(entity_best.m_entity&&(!best.m_entity||entity_best.m_fov<best.m_fov))best=entity_best;
+            if(entity_best.m_entity&&(!best.m_entity||entity_best.m_fov<best.m_fov)){
+                // hit share is SHOT log only, never moves the pick
+                if(scan.m_cone.wide()){capsules_t body{};body.build(resolver,entity_best.m_record?entity_best.m_record->m_matrix:live);
+                    entity_best.m_hc=hit_chance(body,eye,entity_best.m_position,scan.m_cone);}
+                best=entity_best;
+            }
         }
         return best;
     }
@@ -1380,10 +1349,6 @@ void n_aimbot::impl_t::on_create_move_post( )
 		scan.m_scorer.setup( silent ? g_ctx.old_view_point : camera, g_ctx.m_local->get_punch()*recoil_scale() );
 		scan.m_fov           = settings.m_fov;
 		scan.m_cone          = weapon_cone( weapon );
-
-		scan.m_prefer_entity = m_lock_index;
-		scan.m_prefer_hitbox = consecutive?previous.hitbox:-1;
-        scan.m_sticky=settings.m_smooth>1.f;
 		scan.m_live          = live_ok;
 		scan.m_records = backtrack && ( GET_VARIABLE( g_variables.m_aimbot_aim_at_backtrack, bool ) || !live_ok );
 
@@ -1506,20 +1471,30 @@ void n_aimbot::impl_t::on_create_move_post( )
         if(std::fabs(moved.m_x)>1e-4f||std::fabs(moved.m_y)>1e-4f)g_interfaces.m_engine_client->set_view_angles(camera);
         publish(g_ctx.old_view_point+moved);return;
     }
-    // silent: the bullet leaves at cmd view + punch*scale, only full comp lands on the point ( rcs slider is for the camera )
-    auto aim=g_math.calculate_angle(g_ctx.m_local->get_eye_position(false),target.m_position)-( silent ? g_ctx.m_local->get_punch( ) * recoil_scale( ) : want );
-    if(!std::isfinite(aim.m_x)||!std::isfinite(aim.m_y))return;
-    aim.normalize();aim.clamp();
-    const auto input=silent?g_ctx.old_view_point:camera;auto from=input;
-    const bool same=consecutive&&previous.target==target.m_entity->get_ref_ehandle()&&previous.hitbox==target.m_hitbox;
-    if(silent&&same&&previous.silent){auto delta=input-previous.input;delta.normalize();from=previous.aim+delta;}
+    // silent: the bullet leaves at cmd view + punch*scale, only full comp lands on the point ( rcs slider is for the camera ).
+    // punch is read inside prediction = already decayed for this cmd ( CheckParameters, cs_gamemovement.cpp:349 ): never decay it again ( tools/rcs_decay_check.py )
+    // visible: comp already in the camera unwinds at standalone pace ( grows exact ), never handed back in one tick on aim start
+    const c_angle comp=silent?g_ctx.m_local->get_punch()*recoil_scale():
+        c_angle(rcs_unwind(m_rcs_applied_x,want.m_x,interval),rcs_unwind(m_rcs_applied_y,want.m_y,interval),0.f);
+    auto point=g_math.calculate_angle(g_ctx.m_local->get_eye_position(false),target.m_position);
+    if(!std::isfinite(point.m_x)||!std::isfinite(point.m_y)||!std::isfinite(comp.m_x)||!std::isfinite(comp.m_y))return;
+    point.normalize();point.clamp();
+    auto aim=point-comp;aim.normalize();aim.clamp();
+    // smooth in NO-RECOIL space ( angle + comp ), comp rides on top unsmoothed: smoothing the comp let ( 1 - alpha ) of each kick through = spray climbed
+    const auto input=silent?g_ctx.old_view_point:camera;
+    auto from=silent?input+comp:input+c_angle(m_rcs_applied_x,m_rcs_applied_y,0.f);
+    const bool same_target=consecutive&&previous.target==target.m_entity->get_ref_ehandle();
+    const bool same=same_target&&previous.hitbox==target.m_hitbox;
+    // per target, not per box: nearest box may flip head <-> neck, smoothing keeps going
+    if(silent&&same_target&&previous.silent){auto delta=input-previous.input;delta.normalize();from=previous.aim+delta;}
+    from.normalize();
     const int smoothing=n_lumia_aim::smoothing_percent(settings.m_smooth);
-    auto result=n_lumia_aim::smooth_angle(from,aim,smoothing,interval);
+    auto result=n_lumia_aim::smooth_angle(from,point,smoothing,interval);
     // Lumia settles on the actual selected native hitbox, then tracks target
     // motion without repeatedly adding the acquisition delay.
     bool settled=smoothing>0&&same&&previous.settled;
     if(smoothing>0&&!settled){
-        c_vector direction{};g_math.angle_vectors(result+g_ctx.m_local->get_punch()*recoil_scale(),&direction);
+        c_vector direction{};g_math.angle_vectors(result-comp+g_ctx.m_local->get_punch()*recoil_scale(),&direction);
         const auto eye=g_ctx.m_local->get_eye_position(false);
         if(target.m_record){
             // record pose is not where the live model sits: test the ray on its own matrix
@@ -1531,20 +1506,24 @@ void n_aimbot::impl_t::on_create_move_post( )
             settled=trace.m_hit_entity==target.m_entity&&trace.m_hitbox==target.m_hitbox;
         }
     }
-    if(settled)result=aim;
+    if(settled)result=point;
     if(silent){
+        // step limits the turn, never the comp
         const float step=GET_VARIABLE(g_variables.m_aimbot_silent_step,float);
         if(step>0.f){auto delta=result-from;delta.normalize();delta.m_x=std::clamp(delta.m_x,-step,step);delta.m_y=std::clamp(delta.m_y,-step,step);result=from+delta;}
-        m_rcs_applied_x=m_rcs_applied_y=0.f;
-    }else{
-        m_rcs_applied_x=want.m_x;m_rcs_applied_y=want.m_y;
-        if(camlock){m_cam_pitch=aim.m_x;m_cam_yaw=aim.m_y;m_cam_smooth=settings.m_smooth;m_cam_stamp=std::max(globals->m_real_time,1e-3f);}
-        g_interfaces.m_engine_client->set_view_angles(result);
     }
-    if(!publish(result))return;
+    auto shot=result-comp;shot.normalize();shot.clamp();
+    if(silent)m_rcs_applied_x=m_rcs_applied_y=0.f;
+    else{
+        m_rcs_applied_x=comp.m_x;m_rcs_applied_y=comp.m_y;
+        if(camlock){m_cam_pitch=aim.m_x;m_cam_yaw=aim.m_y;m_cam_smooth=settings.m_smooth;m_cam_stamp=std::max(globals->m_real_time,1e-3f);}
+        g_interfaces.m_engine_client->set_view_angles(shot);
+    }
+    if(!publish(shot))return;
+    // aim = no-recoil angle ( next tick's silent from )
     s_lumia_smoothing={target.m_entity->get_ref_ehandle(),weapon->get_ref_ehandle(),g_ctx.m_cmd->m_command_number,target.m_hitbox,input,result,silent,settled};
     // shot still short of the point (smooth / step): run_backtrack picks the tick off the real ray
-    auto miss=result-aim;miss.normalize();
+    auto miss=result-point;miss.normalize();
     const bool on_aim=std::fabs(miss.m_x)<1e-3f&&std::fabs(miss.m_y)<1e-3f;
     if(silent&&can_fire&&trigger&&on_aim)g_lagcomp.commit_shot(target.m_record);
 }

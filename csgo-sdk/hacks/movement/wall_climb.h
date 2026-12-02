@@ -45,6 +45,7 @@ namespace n_wall_climb
 		c_vector m_ck_org{ }, m_ck_vel{ };
 		float m_ck_fwd = 0.f, m_ck_side = 0.f, m_ck_yaw = 0.f;
 		float m_ground_z = -1e9f;
+		bool m_jump_hop   = true; /* jump key on its ground tick or a rise past k_jump_vz: false = walked / slid off, the low ledge rule is off ( fall grab ) */
 		bool m_holding   = false;
 		int m_hold_buttons = 0; /* stance the hold plan was proven in */
 		int m_free_cmd   = -1; /* cmd wc sent off a sim that ended unpinned ( `miss=` ) */
