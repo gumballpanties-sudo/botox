@@ -5,6 +5,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include "texturebug_wallstrafe.h"
 
 namespace n_es
 {
@@ -734,6 +735,76 @@ namespace n_es
 		return n;
 	}
 
+	/* lumia rescue ( act Z, user pack 12-02 eddds texturebug_edgesurf.cpp ): closed loop profiles flown tick by tick to the crossing, each tick's
+	   press off the gap it reads there. the first proven pin sends its first move ( next tick searches again ). 0 = coast, 1..3 = in over the top
+	   while the next tick's feet stay 2.03u+ over it, then out on the crossing tick, 4..9 = END gap x { 0, -1, 2, -8, -32, 32 } ulps spread over
+	   the ticks left, 8..9 keep along speed ( wallstrafe aligned_wish ). g_lumia: 0 off, 1 rescue, 2 lumia alone ( lab ) */
+	inline int g_lumia            = 1;
+	inline int k_lumia_ticks      = 6;
+	inline int k_lumia_sims       = 120;
+	template < class W >
+	bool lumia_rescue( W& w, const edge_t& f, const st_t& s, const bool try_duck, const mv_t* user, mv_t& first, int& step_out )
+	{
+		static constexpr float ends[] = { 0.f, -1.f, 2.f, -8.f, -32.f, 32.f };
+		const int sims0               = w.used( );
+		const auto room               = [ & ] { return w.sims_left( ) > 0 && w.used( ) - sims0 < k_lumia_sims; };
+		for ( int p = 0; p < 10 && room( ); ++p )
+			for ( int st = 0; st < ( try_duck ? 2 : 1 ) && room( ); ++st ) {
+				w.reset( );
+				st_t q        = s;
+				const bool dk = s.duck || st == 1;
+				for ( int step = 0; step < k_lumia_ticks && room( ); ++step ) {
+					const hull_t h = w.hull( q.duck );
+					/* profile 0 = your keys' move when down ( lumia's own input first ), else coast */
+					mv_t mv = !p && user ? *user : mv_t{ };
+					mv.duck = dk;
+					if ( p ) {
+						const float g = gap( f, q.o, h ), u = face_ulp( f, q.o ), feet = q.o.z + h.mins.z;
+						float dz = 0.f, vz = q.v.z;
+						int until = 1;
+						for ( ; until < k_lumia_ticks; ++until ) {
+							dz += ( vz + w.pin ) * w.dt;
+							vz += 2.f * w.pin;
+							if ( feet + dz <= f.top + k_eps )
+								break;
+						}
+						float end = 0.f, steps = 1.f;
+						if ( p <= 3 ) {
+							const bool prep = until > 1 && feet + ( q.v.z + w.pin ) * w.dt - f.top > 2.03125f;
+							end             = prep ? -std::max( 0.0078125f, 4.f * u ) * static_cast< float >( 1 << ( 2 * ( p - 1 ) ) ) : u;
+						} else {
+							end   = u * ends[ p - 4 ];
+							steps = static_cast< float >( until );
+						}
+						/* closing wanted = the gap closed down to end over those ticks */
+						const float c0 = closing( f, q.v ), c = ( g - end ) / ( w.dt * steps );
+						mv = press( w, f, c0, c, dk );
+						if ( p >= 8 ) {
+							const float crop = dk ? k_duck_crop : 1.f, tx = -f.n.y, ty = f.n.x, al = q.v.x * tx + q.v.y * ty, sg = al < 0.f ? -1.f : 1.f;
+							const auto aw = n_tb::wallstrafe::aligned_wish( -c0, fabsf( al ), c0 - c, std::min( k_wish_max * crop, w.max_speed ), w.k_acc );
+							if ( aw.gain > 0.f ) {
+								const float wx = ( f.n.x * aw.into + tx * aw.along * sg ) / crop, wy = ( f.n.y * aw.into + ty * aw.along * sg ) / crop;
+								mv.wish = std::min( sqrtf( wx * wx + wy * wy ), k_wish_max );
+								mv.yaw  = atan2f( wy, wx ) * k_rad;
+							}
+						}
+					}
+					const float vxy0 = speed_xy( q.v );
+					q                = w.sim( mv );
+					if ( step == 0 )
+						first = mv;
+					const int vd = verdict( w, f, w.hull( q.duck ), q, vxy0 );
+					if ( vd == k_pin ) {
+						step_out = step;
+						return true;
+					}
+					if ( !q.walk || q.ground || q.o.z + w.hull( q.duck ).mins.z < f.top - 0.125f )
+						break;
+				}
+			}
+		return false;
+	}
+
 	struct in_t {
 		float range = 96.f, reach = 6.f, turn = 0.f;
 		bool takeover = false; /* edgebug's option: only a pin START we never sent ( an eb end ) or our own chain */
@@ -878,6 +949,7 @@ namespace n_es
 		const bool own0 = chain && m.own, sent0 = chain && m.sent_pin, next0_ok = chain && m.next_ok;
 		const mv_t next0   = m.next;
 		const edge_t face0 = m.face;
+		const bool z0      = chain && m.act == 'Z';
 		m.cmd              = cmd_no;
 		m.own = m.sent_pin = m.next_ok = false;
 		m.n_cand                       = 0;
@@ -1212,10 +1284,27 @@ namespace n_es
 			log( act );
 			return r;
 		};
+		/* act Z: lumia's profiles on this ledge, its crossing inside their horizon ( never a ride, an eb's takeover / guide, a ledge gone there ) */
+		int z_step = -1, z_st = -1;
+		mv_t z_mv;
+		const auto try_z = [ & ]( ) {
+			if ( z_st < 0 )
+				z_st = g_lumia && !in.eb_guide && !in.takeover && ( g_lumia == 2 || ( !e.riding && !gone[ best ] && e.k >= 0 && e.k < k_lumia_ticks ) ) &&
+				       lumia_rescue( w, f, s, in.stance && !s.duck, in.keys ? &in.user : nullptr, z_mv, z_step );
+			return z_st == 1;
+		};
+		if ( ( g_lumia == 2 || ( z0 && same( f, face0 ) ) ) && try_z( ) )
+			return own( 'Z', z_mv, z_step == 0 );
+		if ( g_lumia == 2 ) {
+			m.act = 'Y';
+			return r;
+		}
 		/* no plan: hands off, unless an owned / in reach approach could still close onto the ledge ( over the top: out, beside: the closing that
 		   never reaches the face before the crossing, held while your keys could get there: a press adds 30 u/s, more when turning your speed into it ) */
 		const bool guarded = m.guard_ok && ( same( f, m.guard ) || same( raw[ best ], m.guard ) );
 		const auto hands_off = [ & ]( ) {
+			if ( try_z( ) )
+				return own( 'Z', z_mv, z_step == 0 );
 			if ( e.mine ) {
 				m.guard    = f;
 				m.guard_ok = true;
@@ -1288,6 +1377,8 @@ namespace n_es
 			/* eb guide: never holds off beside ( over the top its out press below still flies: the guide slowed that exit ) */
 			if ( in.eb_guide && e.g > 0.f )
 				return hands_off( );
+			if ( try_z( ) )
+				return own( 'Z', z_mv, z_step == 0 );
 			/* in reach = beside: a ledge you are over with no plan was never ours, you land on it */
 			if ( !( e.mine || guarded || ( e.g > 0.f && e.g <= in.reach ) ) || e.riding || s.o.z <= f.top )
 				return hands_off( );
@@ -1461,6 +1552,8 @@ namespace n_es
 			}
 			if ( !e.mine )
 				return let_go( 'a' );
+			if ( try_z( ) )
+				return own( 'Z', z_mv, z_step == 0 );
 			why = 'a';
 			return own( 'K', press( w, f, e.cl, std::clamp( ( e.g - e.hs ) / w.dt, -auth, auth ), s.duck ), false );
 		}
