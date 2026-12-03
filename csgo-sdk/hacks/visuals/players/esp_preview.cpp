@@ -41,6 +41,7 @@ namespace
 	constexpr float k_rt_scale  = 2.f;
 	constexpr float k_fov       = 40.f;
 	constexpr const char* k_texture_name = "botox_esp_preview";
+	constexpr const char* k_xray_texture_name = "botox_esp_preview_xray";
 
 	using set_merge_t    = unsigned short( __thiscall* )( void*, const char*, void*, void*, bool );
 	using attach_t       = void( __thiscall* )( void* );
@@ -298,16 +299,25 @@ bool n_esp_preview::impl_t::init( )
 	case 4: {
 		c_material_system* const materials = g_interfaces.m_material_system;
 
-		/* reinject: the target outlives the module */
-		this->m_texture = materials->find_texture( k_texture_name, TEXTURE_GROUP_RENDER_TARGET, false );
-		if ( !this->m_texture || this->m_texture->is_error( ) )
-			this->m_texture = materials->create_named_render_target_texture_ex(
-				k_texture_name, static_cast< int >( k_width * k_rt_scale ), static_cast< int >( k_height * k_rt_scale ), 0 /* RT_SIZE_NO_CHANGE */,
-				materials->get_back_buffer_format( ), 1 /* MATERIAL_RT_DEPTH_SEPARATE: scene depth never cuts it */, 0x4 | 0x8 /* clamp s t */,
-				1 /* CREATERENDERTARGETFLAGS_HDR */ );
+		const auto target = [ & ]( const char* name ) -> c_texture* {
+			/* reinject: the target outlives the module */
+			c_texture* texture = materials->find_texture( name, TEXTURE_GROUP_RENDER_TARGET, false );
+			if ( !texture || texture->is_error( ) )
+				texture = materials->create_named_render_target_texture_ex(
+					name, static_cast< int >( k_width * k_rt_scale ), static_cast< int >( k_height * k_rt_scale ), 0 /* RT_SIZE_NO_CHANGE */,
+					materials->get_back_buffer_format( ), 1 /* MATERIAL_RT_DEPTH_SEPARATE: scene depth never cuts it */, 0x4 | 0x8 /* clamp s t */,
+					1 /* CREATERENDERTARGETFLAGS_HDR */ );
 
-		if ( !this->m_texture || this->m_texture->is_error( ) )
+			return texture && !texture->is_error( ) ? texture : nullptr;
+		};
+
+		this->m_texture = target( k_texture_name );
+		if ( !this->m_texture )
 			return fail( "render target failed, preview off\n" );
+
+		/* the through wall side: optional, a failed target just keeps everything left of the split */
+		this->m_xray_texture = target( k_xray_texture_name );
+		this->m_xray_ready   = this->m_xray_texture != nullptr;
 
 		this->m_cubemap = materials->find_texture( "editor/cubemap.hdr", TEXTURE_GROUP_CUBE_MAP, false );
 		break;
@@ -365,8 +375,10 @@ bool n_esp_preview::impl_t::init( )
 
 void n_esp_preview::impl_t::on_eject( )
 {
-	this->m_shown_texture = nullptr;
-	this->m_ready         = false;
+	this->m_shown_texture      = nullptr;
+	this->m_shown_xray_texture = nullptr;
+	this->m_xray_ready         = false;
+	this->m_ready              = false;
 
 	if ( !this->m_model )
 		return;
@@ -435,6 +447,7 @@ namespace
 		stream_t m_stream;
 		c_material_render_context* m_context;
 		bool m_stencil;
+		bool m_occluded; /* right of the split line: ignorez passes only, hidden glow ref */
 	};
 
 	struct esp_job_t {
@@ -445,6 +458,7 @@ namespace
 		int m_agent_bones;
 		const std::vector< n_players::hitbox_capsule_t >* m_capsules;
 		std::vector< draw_object_t >* m_out;
+		bool m_visible; /* left of the split: visible colours, right: the hidden ones */
 	};
 
 	void build_esp( void* context );
@@ -474,20 +488,25 @@ namespace
 
 		const auto draw_live = [ & ]( ) { draw_model( job->m_model, job->m_yaw, 0.f ); };
 
-		/* every pass of the live model stamps 2 ( = engine glow ref for a visible player ): glow reads it, ghosts stay off it */
+		/* every pass of the live model stamps 2 ( = engine glow ref for a visible player ): glow reads it, ghosts stay off it.
+		   the through wall side stamps 1 ( ref for a hidden player ) so glow / outline take the invisible colours */
+		const int reference = job->m_occluded ? 1 : 2;
+
 		const auto stencil = [ & ]( const e_shader_stencil_func func, const e_shader_stencil_op pass ) {
 			shader_stencil_state_t state{ };
 			state.m_enable          = true;
 			state.m_pass_op         = pass;
 			state.m_func            = func;
-			state.m_reference_value = 2;
+			state.m_reference_value = reference;
 			job->m_context->set_stencil_state( state );
 		};
 
 		stencil( shader_stencilfunc_always, shader_stencilop_set_to_reference );
 
 		if ( !GET_VARIABLE( g_variables.m_chams_enable, bool ) ) {
-			draw_live( );
+			if ( !job->m_occluded )
+				draw_live( );
+
 			job->m_context->set_stencil_state( shader_stencil_state_t{ } );
 			return;
 		}
@@ -509,9 +528,10 @@ namespace
 		const bool sound = n_chams::impl_t::has_layers( GET_VARIABLE( g_variables.m_chams_sound_layers, std::vector< int > ) );
 
 		/* ghosts after the live passes, only off its stamp: always behind the model, even a translucent / xqz one */
-		g_chams.draw_player( draw_live, [ ]( ) { }, false, 1.f, sound ? 1.f : 0.f );
+		g_chams.draw_player( draw_live, [ ]( ) { }, false, 1.f, sound ? 1.f : 0.f, job->m_occluded );
 
-		if ( n_chams::impl_t::has_layers( GET_VARIABLE( g_variables.m_chams_backtrack_layers, std::vector< int > ) ) ) {
+		/* the wall side keeps just the body pass: ghosts / sound layers are a separate feature from what a wall shows */
+		if ( !job->m_occluded && n_chams::impl_t::has_layers( GET_VARIABLE( g_variables.m_chams_backtrack_layers, std::vector< int > ) ) ) {
 			stencil( shader_stencilfunc_notequal, shader_stencilop_keep );
 			draw_backtrack_records( );
 		}
@@ -576,86 +596,117 @@ void n_esp_preview::impl_t::render( )
 	if ( !context )
 		return;
 
-	alignas( 16 ) std::uint8_t frustum[ 6 * 16 ]{ };
+	/* one target = one pass set: the normal draw ( left of the split ) or only the ignorez passes a wall would leave ( right ) */
+	const auto draw_target = [ & ]( c_texture* texture, const bool occluded_only ) -> bool {
+		alignas( 16 ) std::uint8_t frustum[ 6 * 16 ]{ };
 
-	context->push_render_target_and_viewport( );
-	context->set_render_target( this->m_texture );
-	if ( this->m_cubemap )
-		context->bind_local_cubemap( this->m_cubemap );
-	context->set_lighting_origin( 0.f, 0.f, 40.f );
+		context->push_render_target_and_viewport( );
+		context->set_render_target( texture );
+		if ( this->m_cubemap )
+			context->bind_local_cubemap( this->m_cubemap );
+		context->set_lighting_origin( 0.f, 0.f, 40.f );
 
-	g_interfaces.m_render_view->push_3d_view( context, view, 0x1 | 0x2 | 0x20 /* clear color, depth, stencil */, this->m_texture, frustum );
+		g_interfaces.m_render_view->push_3d_view( context, view, 0x1 | 0x2 | 0x20 /* clear color, depth, stencil */, texture, frustum );
 
-	/* in game the map's auto exposure scales every shader output ( white chams came out grey ): neutral 1 here, put back after */
-	float tone_map[ 3 ] = { 1.f, 1.f, 1.f };
-	context->get_tone_mapping_scale_linear( tone_map );
-	const float neutral[ 3 ] = { 1.f, 1.f, 1.f };
-	context->set_tone_mapping_scale_linear( neutral );
+		/* in game the map's auto exposure scales every shader output ( white chams came out grey ): neutral 1 here, put back after */
+		float tone_map[ 3 ] = { 1.f, 1.f, 1.f };
+		context->get_tone_mapping_scale_linear( tone_map );
+		const float neutral[ 3 ] = { 1.f, 1.f, 1.f };
+		context->set_tone_mapping_scale_linear( neutral );
 
-	const unsigned int clear = this->m_clear.load( );
-	context->clear_color_4ub( clear & 0xFF, ( clear >> 8 ) & 0xFF, ( clear >> 16 ) & 0xFF, 255 );
-	context->clear_buffers( true, true, true );
+		const unsigned int clear = this->m_clear.load( );
+		context->clear_color_4ub( clear & 0xFF, ( clear >> 8 ) & 0xFF, ( clear >> 16 ) & 0xFF, 255 );
+		context->clear_buffers( true, true, true );
 
-	const c_vector_4d cube[ 6 ] = { { 0.4f, 0.4f, 0.4f, 1.f }, { 0.4f, 0.4f, 0.4f, 1.f }, { 0.4f, 0.4f, 0.4f, 1.f },
-		                            { 0.4f, 0.4f, 0.4f, 1.f }, { 0.4f, 0.4f, 0.4f, 1.f }, { 0.4f, 0.4f, 0.4f, 1.f } };
-	const c_vector ambient[ 6 ]   = { { 0.4f, 0.4f, 0.4f }, { 0.4f, 0.4f, 0.4f }, { 0.4f, 0.4f, 0.4f },
-		                              { 0.4f, 0.4f, 0.4f }, { 0.4f, 0.4f, 0.4f }, { 0.4f, 0.4f, 0.4f } };
+		const c_vector_4d cube[ 6 ] = { { 0.4f, 0.4f, 0.4f, 1.f }, { 0.4f, 0.4f, 0.4f, 1.f }, { 0.4f, 0.4f, 0.4f, 1.f },
+			                            { 0.4f, 0.4f, 0.4f, 1.f }, { 0.4f, 0.4f, 0.4f, 1.f }, { 0.4f, 0.4f, 0.4f, 1.f } };
+		const c_vector ambient[ 6 ]   = { { 0.4f, 0.4f, 0.4f }, { 0.4f, 0.4f, 0.4f }, { 0.4f, 0.4f, 0.4f },
+			                              { 0.4f, 0.4f, 0.4f }, { 0.4f, 0.4f, 0.4f }, { 0.4f, 0.4f, 0.4f } };
 
-	context->set_ambient_light_cube( cube );
-	g_interfaces.m_studio_render->set_ambient_light_colors( ambient );
+		context->set_ambient_light_cube( cube );
+		g_interfaces.m_studio_render->set_ambient_light_colors( ambient );
 
-	g_interfaces.m_studio_render->set_local_lights( 0, nullptr );
-	g_interfaces.m_model_render->suppress_engine_lighting( true );
+		g_interfaces.m_studio_render->set_local_lights( 0, nullptr );
+		g_interfaces.m_model_render->suppress_engine_lighting( true );
 
-	draw_job_t draw_job{ model, yaw, stream, context, g_preview_stencil.wanted( ) };
-	const bool drawn = seh_call( &draw_passes, &draw_job );
+		draw_job_t draw_job{ model, yaw, stream, context, g_preview_stencil.wanted( ), occluded_only };
+		const bool ok = seh_call( &draw_passes, &draw_job );
 
-	/* outline / glow / inner glow: the live pass on this target ( its own stencil now holds the model ), sizes in body px */
-	if ( drawn && draw_job.m_stencil )
-		g_preview_stencil.after_glow( world_to_projection, capsules, k_rt_scale );
+		/* outline / glow / inner glow: the live pass on this target ( its own stencil now holds the model ), sizes in body px */
+		if ( ok && draw_job.m_stencil )
+			g_preview_stencil.after_glow( world_to_projection, capsules, k_rt_scale );
 
-	g_interfaces.m_model_render->suppress_engine_lighting( false );
-	g_interfaces.m_model_render->forced_material_override( nullptr );
-	n_chams::impl_t::reset_original_color( );
+		g_interfaces.m_model_render->suppress_engine_lighting( false );
+		g_interfaces.m_model_render->forced_material_override( nullptr );
+		n_chams::impl_t::reset_original_color( );
 
-	context->set_tone_mapping_scale_linear( tone_map );
+		context->set_tone_mapping_scale_linear( tone_map );
 
-	g_interfaces.m_render_view->pop_view( context, frustum );
+		g_interfaces.m_render_view->pop_view( context, frustum );
 
-	if ( this->m_cubemap )
-		context->bind_local_cubemap( nullptr );
+		if ( this->m_cubemap )
+			context->bind_local_cubemap( nullptr );
 
-	context->pop_render_target_and_viewport( );
+		context->pop_render_target_and_viewport( );
+
+		return ok;
+	};
+
+	const bool drawn = draw_target( this->m_texture, false );
+
+	/* the through wall side. a fault there just hides the right of the split, never the preview */
+	bool drawn_xray = false;
+	if ( drawn && this->m_xray_texture ) {
+		drawn_xray = draw_target( this->m_xray_texture, true );
+
+		if ( !drawn_xray ) {
+			this->m_xray_texture = nullptr;
+			this->m_xray_ready   = false;
+		}
+	}
+
 	context->release( );
 
 	if ( !drawn ) {
 		g_logger.print( "model draw faulted, preview off\n", "[preview]" );
-		this->m_failed        = true;
-		this->m_ready         = false;
-		this->m_constructed   = false;
-		this->m_model         = nullptr; /* leaked on purpose: its state is unknown */
-		this->m_shown_texture = nullptr;
+		this->m_failed             = true;
+		this->m_ready              = false;
+		this->m_constructed        = false;
+		this->m_model              = nullptr; /* leaked on purpose: its state is unknown */
+		this->m_shown_texture      = nullptr;
+		this->m_shown_xray_texture = nullptr;
 		return;
 	}
 
 	this->m_shown_texture = this->m_texture;
 
-	/* 2d esp: same draw_player as the live loop, projected through the preview camera onto the k_width x k_height body */
+	/* 2d esp: same draw_player as the live loop, projected through the preview camera onto the k_width x k_height body.
+	   the wall side asks for the hidden visibility colours, so the split carries the esp too */
 	this->m_draw_data.clear( );
+	this->m_draw_data_xray.clear( );
 
 	if ( bones && GET_VARIABLE( g_variables.m_players, bool ) ) {
-		esp_job_t esp_job{ &world_to_projection, &to_world, stream, agent, this->m_agent_bones, &capsules, &this->m_draw_data };
+		esp_job_t esp_job{ &world_to_projection, &to_world, stream, agent, this->m_agent_bones, &capsules, &this->m_draw_data, true };
 
 		if ( !seh_call( &build_esp, &esp_job ) ) {
 			g_logger.print( "esp build faulted, preview esp off\n", "[preview]" );
 			this->m_draw_data.clear( );
+		}
+
+		if ( drawn_xray ) {
+			esp_job_t xray_job{ &world_to_projection, &to_world, stream, agent, this->m_agent_bones, &capsules, &this->m_draw_data_xray, false };
+
+			if ( !seh_call( &build_esp, &xray_job ) )
+				this->m_draw_data_xray.clear( );
 		}
 	}
 
 	/* io.Fonts only changes under the unique font lock, paint holds it shared. no context ( eject ) = nothing shown */
 	std::lock_guard< std::mutex > lock( this->m_mutex );
 	this->m_shown.swap( this->m_draw_data );
-	this->m_shown_atlas = ImGui::GetCurrentContext( ) ? ImGui::GetIO( ).Fonts : nullptr;
+	this->m_shown_xray.swap( this->m_draw_data_xray );
+	this->m_shown_xray_texture = drawn_xray ? this->m_xray_texture : nullptr;
+	this->m_shown_atlas        = ImGui::GetCurrentContext( ) ? ImGui::GetIO( ).Fonts : nullptr;
 }
 
 namespace
@@ -719,7 +770,7 @@ namespace
 		player.m_name          = "botox";
 		player.m_health        = 76;
 		player.m_health_factor = 0.76f;
-		player.m_visible       = true;
+		player.m_visible       = job->m_visible;
 		player.m_god           = immunity; /* "(GOD)" only shows next to the immune flag that explains it */
 		player.m_distance      = distance;
 		player.m_avatar        = g_render.m_terrorist_avatar;
@@ -773,9 +824,37 @@ void n_esp_preview::impl_t::draw_body( )
 	const ImVec2 pos            = ImGui::GetCursorScreenPos( );
 	const ImVec2 end( pos.x + k_width, pos.y + k_height );
 
+	/* the split: left of the line = the visible passes, right = what stays behind a wall. drag the line / knob.
+	   the split is held 9 px off both edges, so the knob rides the line and the grab never hangs outside the panel */
+	constexpr float k_grab_margin = 9.f;
+	const float min_split         = k_grab_margin / k_width;
+	const float max_split         = 1.f - min_split;
+
+	const bool movable = this->m_xray_ready.load( );
+	float split        = std::clamp( this->m_split.load( ), min_split, max_split );
+	float line_x       = pos.x + k_width * split;
+
 	ImGui::InvisibleButton( "##esp preview body", ImVec2( k_width, k_height ) );
-	if ( ImGui::IsItemActive( ) )
-		this->m_yaw.store( this->m_yaw.load( ) + ImGui::GetIO( ).MouseDelta.x * 0.5f );
+
+	const bool active  = ImGui::IsItemActive( );
+	const bool hovered = ImGui::IsItemHovered( );
+	const ImVec2 mouse = ImGui::GetIO( ).MousePos;
+
+	if ( ImGui::IsItemClicked( ) )
+		this->m_drag_split = movable && std::fabs( mouse.x - line_x ) <= 9.f;
+
+	if ( active ) {
+		if ( this->m_drag_split ) {
+			split  = std::clamp( ( mouse.x - pos.x ) / k_width, min_split, max_split );
+			line_x = pos.x + k_width * split;
+			this->m_split.store( split );
+		} else
+			this->m_yaw.store( this->m_yaw.load( ) + ImGui::GetIO( ).MouseDelta.x * 0.5f );
+	} else
+		this->m_drag_split = false;
+
+	if ( movable && hovered && std::fabs( mouse.x - line_x ) <= 7.f )
+		ImGui::SetMouseCursor( ImGuiMouseCursor_ResizeEW );
 
 	const ImU32 background = ImGui::GetColorU32( ImGuiCol_ChildBg ) | IM_COL32_A_MASK;
 	this->m_clear.store( background );
@@ -785,13 +864,28 @@ void n_esp_preview::impl_t::draw_body( )
 
 	draw_list->AddRectFilled( pos, end, background, rounding );
 
-	if ( IDirect3DTexture9* const texture = raw_texture( this->m_shown_texture.load( ) ) ) {
+	IDirect3DTexture9* const texture      = raw_texture( this->m_shown_texture.load( ) );
+	IDirect3DTexture9* const xray_texture = raw_texture( this->m_shown_xray_texture.load( ) );
+	const bool split_draw                 = texture && xray_texture;
+
+	if ( texture ) {
 		/* the target's alpha is whatever the shaders wrote: old VertexLitGeneric bodies write ~0 there ( old csgo ) and vanished into the
 		   window. take alpha from the vertex only ( menu fade ), the colour is opaque. imgui_impl_dx9 SetupRenderState puts MODULATE back */
 		draw_list->AddCallback( [ ]( const ImDrawList*, const ImDrawCmd* ) {
 			g_interfaces.m_direct_device->SetTextureStageState( 0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2 );
 		}, nullptr );
-		draw_list->AddImageRounded( texture, pos, end, ImVec2( 0.f, 0.f ), ImVec2( 1.f, 1.f ), IM_COL32_WHITE, rounding );
+
+		if ( split_draw ) {
+			draw_list->PushClipRect( pos, ImVec2( line_x, end.y ), true );
+			draw_list->AddImageRounded( texture, pos, end, ImVec2( 0.f, 0.f ), ImVec2( 1.f, 1.f ), IM_COL32_WHITE, rounding );
+			draw_list->PopClipRect( );
+
+			draw_list->PushClipRect( ImVec2( line_x, pos.y ), end, true );
+			draw_list->AddImageRounded( xray_texture, pos, end, ImVec2( 0.f, 0.f ), ImVec2( 1.f, 1.f ), IM_COL32_WHITE, rounding );
+			draw_list->PopClipRect( );
+		} else
+			draw_list->AddImageRounded( texture, pos, end, ImVec2( 0.f, 0.f ), ImVec2( 1.f, 1.f ), IM_COL32_WHITE, rounding );
+
 		draw_list->AddCallback( ImDrawCallback_ResetRenderState, nullptr );
 	}
 	else {
@@ -804,17 +898,22 @@ void n_esp_preview::impl_t::draw_body( )
 	{
 		std::lock_guard< std::mutex > lock( this->m_mutex );
 
-		if ( this->m_shown_atlas != ImGui::GetIO( ).Fonts )
+		if ( this->m_shown_atlas != ImGui::GetIO( ).Fonts ) {
 			this->m_shown.clear( );
+			this->m_shown_xray.clear( );
+		}
 
-		if ( !this->m_shown.empty( ) ) {
-			/* esp is laid out on 0..k_width: emit unclipped ( text culls on the clip rect ), then move it onto the body and clip there */
+		/* esp is laid out on 0..k_width: emit unclipped ( text culls on the clip rect ), then move it onto the body and clip there */
+		const auto draw_esp = [ & ]( std::vector< draw_object_t >& list, const float clip_left, const float clip_right ) {
+			if ( list.empty( ) )
+				return;
+
 			draw_list->PushClipRect( ImVec2( -100000.f, -100000.f ), ImVec2( 100000.f, 100000.f ), false );
 
 			const int first_vertex  = draw_list->VtxBuffer.Size;
 			const int first_command = draw_list->CmdBuffer.Size - 1;
 
-			g_render.draw_objects( draw_list, this->m_shown );
+			g_render.draw_objects( draw_list, list );
 
 			for ( int i = first_vertex; i < draw_list->VtxBuffer.Size; i++ ) {
 				draw_list->VtxBuffer[ i ].pos.x += pos.x;
@@ -822,10 +921,36 @@ void n_esp_preview::impl_t::draw_body( )
 			}
 
 			for ( int i = first_command; i < draw_list->CmdBuffer.Size; i++ )
-				draw_list->CmdBuffer[ i ].ClipRect = ImVec4( pos.x, pos.y, end.x, end.y );
+				draw_list->CmdBuffer[ i ].ClipRect = ImVec4( clip_left, pos.y, clip_right, end.y );
 
 			draw_list->PopClipRect( );
-		}
+		};
+
+		if ( split_draw ) {
+			draw_esp( this->m_shown, pos.x, line_x );
+			draw_esp( this->m_shown_xray, line_x, end.x );
+		} else
+			draw_esp( this->m_shown, pos.x, end.x );
+	}
+
+	if ( movable ) {
+		/* menu style: a 1px line fading to nothing at both ends, grab = accent pip in a panel coloured ring.
+		   the grab rides the line ( both share the clamped split ), so it always sits where the two sides meet */
+		const bool hot        = this->m_drag_split || ( hovered && std::fabs( mouse.x - line_x ) <= 7.f );
+		const ImU32 accent    = ImGui::GetColorU32( ImGuiCol_Accent );
+		const ImU32 line_col  = hot ? accent : ImGui::GetColorU32( ImGuiCol_Text, 0.5f );
+		const ImU32 line_fade = line_col & ~IM_COL32_A_MASK;
+		const ImVec2 knob_center( line_x, pos.y + k_height * 0.5f );
+
+		draw_list->AddRectFilledMultiColor( ImVec2( line_x, pos.y ), ImVec2( line_x + 1.f, knob_center.y ), line_fade, line_fade, line_col,
+		                                    line_col );
+		draw_list->AddRectFilledMultiColor( ImVec2( line_x, knob_center.y ), ImVec2( line_x + 1.f, end.y ), line_col, line_col, line_fade,
+		                                    line_fade );
+
+		draw_list->AddCircleFilled( knob_center, 9.f, IM_COL32( 0, 0, 0, 45 ), 32 ); /* soft shadow so it reads over the model */
+		draw_list->AddCircleFilled( knob_center, 6.5f, ImGui::GetColorU32( ImGuiCol_MenuFrame ), 32 );
+		draw_list->AddCircle( knob_center, 6.5f, hot ? accent : ImGui::GetColorU32( ImGuiCol_Text, 0.85f ), 32, hot ? 2.f : 1.5f );
+		draw_list->AddCircleFilled( knob_center, 2.f, hot ? accent : ImGui::GetColorU32( ImGuiCol_Text, 0.55f ), 16 );
 	}
 
 	// last: esp never paints over the edge

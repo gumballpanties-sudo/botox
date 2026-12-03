@@ -148,6 +148,12 @@ namespace n_player_stencil
 			float m_boxes[ k_max_boxes ][ 4 ]     = { };
 			float m_box_phase[ k_max_boxes ][ 4 ] = { };
 
+			/* scissor: ndc bounds of every glowing player's render bounds. the offscreen passes only carry data near the
+			   players, so they run over this box instead of the whole frame. invalid = full screen ( a corner behind the
+			   camera, no local player, or preview ), never a wrong box */
+			bool m_scissor_valid = false;
+			float m_scissor[ 4 ] = { };
+
 			bool m_inner                 = false;
 			float m_inner_reach[ 4 ]     = { };
 			float m_inner_visible[ 4 ]   = { };

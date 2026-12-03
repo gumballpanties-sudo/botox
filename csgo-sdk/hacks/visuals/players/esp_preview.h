@@ -49,7 +49,7 @@ namespace n_esp_preview
 		   rebuild from stage 5 on the next paints, last image stays up meanwhile */
 		void rebuild( );
 
-		/* render thread, inside the preview window: image + esp, drag rotates */
+		/* render thread, inside the preview window: image + esp, drag rotates, drag the split line = wall preview */
 		void draw_body( );
 
 	private:
@@ -58,6 +58,7 @@ namespace n_esp_preview
 
 		std::uint8_t* m_model = nullptr; /* CMergedMDL, 0x75C */
 		c_texture* m_texture  = nullptr;
+		c_texture* m_xray_texture = nullptr; /* same body, occluded ( ignorez ) passes only = what shows behind a wall */
 		c_texture* m_cubemap  = nullptr;
 		bool m_failed         = false;
 		bool m_ready          = false;
@@ -73,11 +74,17 @@ namespace n_esp_preview
 		float m_last_render = -1.f;
 		std::atomic< int > m_frame{ -1 };
 		std::atomic< float > m_yaw{ 180.f };
+		std::atomic< float > m_split{ 1.f - 9.f / k_width }; /* 0..1: left = visible, right = occluded. starts hard right, inset so the grab fits */
 		std::atomic< unsigned int > m_clear{ 0xFF191919u };
 		std::atomic< c_texture* > m_shown_texture{ nullptr };
+		std::atomic< c_texture* > m_shown_xray_texture{ nullptr };
+		std::atomic< bool > m_xray_ready{ false }; /* the wall target exists ( split line can be dragged ) */
+
+		bool m_drag_split = false; /* the body drag is moving the split, not the yaw */
 
 		std::mutex m_mutex;
 		std::vector< draw_object_t > m_draw_data, m_shown;
+		std::vector< draw_object_t > m_draw_data_xray, m_shown_xray;
 		const void* m_shown_atlas = nullptr; /* text holds this atlas' ImFont*: install_fonts retires it */
 	};
 }

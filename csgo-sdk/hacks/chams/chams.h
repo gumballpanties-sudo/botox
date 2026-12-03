@@ -608,14 +608,25 @@ namespace n_chams
 		}
 
 		/* enemy pass order, live hook + esp preview. sound_alpha <= 0 = no sound pass. translucent two tone ghosts lay depth
-		   ( prepass vs own inner parts ): drawn after the live model so they blend over it, not cut it */
+		   ( prepass vs own inner parts ): drawn after the live model so they blend over it, not cut it. occluded_only =
+		   esp preview's behind a wall side: just the ignorez pass, no ghosts / sound / visible layers */
 		template< typename t_live, typename t_backtrack >
 		void draw_player( t_live draw_live, t_backtrack draw_backtrack_records, const bool draw_backtrack, const float esp_gate,
-		                  const float sound_alpha )
+		                  const float sound_alpha, const bool occluded_only = false )
 		{
 			const auto& visible_layers   = GET_VARIABLE( g_variables.m_chams_visible_layers, std::vector< int > );
 			const auto& occluded_layers  = GET_VARIABLE( g_variables.m_chams_occluded_layers, std::vector< int > );
 			const auto& backtrack_layers = GET_VARIABLE( g_variables.m_chams_backtrack_layers, std::vector< int > );
+
+			if ( occluded_only ) {
+				if ( has_layers( occluded_layers ) && esp_gate > 0.f )
+					this->draw_layers( occluded_layers, GET_VARIABLE( g_variables.m_chams_occluded_colors, std::vector< c_color > ),
+					                   GET_VARIABLE( g_variables.m_chams_occluded_dark_colors, std::vector< c_color > ), true, esp_gate, draw_live );
+
+				g_interfaces.m_model_render->forced_material_override( nullptr );
+				reset_original_color( );
+				return;
+			}
 
 			if ( sound_alpha > 0.f )
 				this->draw_layers( GET_VARIABLE( g_variables.m_chams_sound_layers, std::vector< int > ),

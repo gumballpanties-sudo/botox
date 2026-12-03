@@ -456,8 +456,38 @@ void n_player_stencil::impl_t::run( const view_matrix_t* world_to_screen, const 
 		return true;
 	};
 
-	/* wave anchor boxes: ndc bounds of each player, preview = the given capsules, live = the collision hull corners */
-	if ( ( anchor_glow || anchor_outline ) && have_view ) {
+	/* 8 world corners -> ndc union. 1 = merged, 0 = fully behind the camera ( no visible pixels, skip ),
+	   -1 = crosses the near plane, can't be bounded ( full frame ) */
+	const auto project_box = [ & ]( const c_vector( &corners )[ 8 ], float( &lo )[ 2 ], float( &hi )[ 2 ] ) -> int {
+		int hits = 0;
+		bool near_miss = false, behind_miss = false;
+
+		for ( int i = 0; i < 8; ++i ) {
+			float ndc[ 2 ], w;
+
+			if ( project( corners[ i ], ndc, w ) ) {
+				lo[ 0 ] = std::min( lo[ 0 ], ndc[ 0 ] );
+				lo[ 1 ] = std::min( lo[ 1 ], ndc[ 1 ] );
+				hi[ 0 ] = std::max( hi[ 0 ], ndc[ 0 ] );
+				hi[ 1 ] = std::max( hi[ 1 ], ndc[ 1 ] );
+				++hits;
+			} else if ( w >= 0.f )
+				near_miss = true;
+			else
+				behind_miss = true;
+		}
+
+		if ( !hits )
+			return near_miss ? -1 : 0;
+
+		return near_miss || behind_miss ? -1 : 1;
+	};
+
+	/* wave anchor boxes: ndc bounds of each player, preview = the given capsules, live = the collision hull corners.
+	   live also builds the scissor union from the render bounds ( cosmetics included, the hull is not enough ) */
+	const bool anchor = anchor_glow || anchor_outline;
+
+	if ( have_view && ( anchor || !given ) ) {
 		int n = 0;
 
 		const auto add_box = [ & ]( const float( &lo )[ 2 ], const float( &hi )[ 2 ], const float phase ) {
@@ -490,39 +520,99 @@ void n_player_stencil::impl_t::run( const view_matrix_t* world_to_screen, const 
 
 			if ( any )
 				add_box( lo, hi, 0.f );
-		} else
+		} else {
+			float scissor_lo[ 2 ] = { 1e9f, 1e9f }, scissor_hi[ 2 ] = { -1e9f, -1e9f };
+			bool scissor_valid = true, scissor_any = false;
+
 			g_entity_cache.enumerate( e_enumeration_type::type_players, [ & ]( c_base_entity* entity ) {
-			if ( !entity || entity == g_ctx.m_local || !entity->is_alive( ) || entity->is_dormant( ) )
-				return;
+				if ( !entity || entity == g_ctx.m_local || !entity->is_alive( ) || entity->is_dormant( ) )
+					return;
 
-			const auto renderable = entity->get_client_renderable( );
-			const auto unknown    = renderable ? renderable->get_client_unknown( ) : nullptr;
-			const auto collideable = unknown ? unknown->get_collideable( ) : nullptr;
-			if ( !collideable )
-				return;
+				const auto renderable  = entity->get_client_renderable( );
+				const auto unknown     = renderable ? renderable->get_client_unknown( ) : nullptr;
+				const auto collideable = unknown ? unknown->get_collideable( ) : nullptr;
 
-			const c_vector mins       = collideable->get_obb_mins( );
-			const c_vector maxs       = collideable->get_obb_maxs( );
-			const matrix3x4_t& frame  = entity->get_coordinate_frame( );
-			float lo[ 2 ] = { 1e9f, 1e9f }, hi[ 2 ] = { -1e9f, -1e9f };
+				/* the hull drives the wave anchor and is the scissor fallback */
+				c_vector hull[ 8 ];
+				bool hull_ok = false;
 
-			for ( int i = 0; i < 8; ++i ) {
-				const c_vector corner( ( i & 1 ) ? maxs.m_x : mins.m_x, ( i & 2 ) ? maxs.m_y : mins.m_y, ( i & 4 ) ? maxs.m_z : mins.m_z );
-				float ndc[ 2 ], w;
-				if ( !project( g_math.vector_transform( corner, frame ), ndc, w ) )
+				if ( collideable ) {
+					const c_vector mins      = collideable->get_obb_mins( );
+					const c_vector maxs      = collideable->get_obb_maxs( );
+					const matrix3x4_t& frame = entity->get_coordinate_frame( );
+
+					for ( int i = 0; i < 8; ++i )
+						hull[ i ] = g_math.vector_transform(
+							c_vector( ( i & 1 ) ? maxs.m_x : mins.m_x, ( i & 2 ) ? maxs.m_y : mins.m_y, ( i & 4 ) ? maxs.m_z : mins.m_z ), frame );
+
+					hull_ok = true;
+				}
+
+				/* scissor union: render bounds cover the whole drawn model ( cosmetics too ), the hull is the fallback
+				   when they are not set. a box that crosses the near plane can't be bounded = full frame */
+				c_vector box[ 8 ];
+				bool box_ok = false;
+
+				if ( renderable ) {
+					c_vector bounds_min{ }, bounds_max{ };
+					renderable->get_render_bounds_worldspace( bounds_min, bounds_max );
+
+					if ( std::isfinite( bounds_min.m_x ) && std::isfinite( bounds_min.m_y ) && std::isfinite( bounds_min.m_z ) &&
+					     std::isfinite( bounds_max.m_x ) && std::isfinite( bounds_max.m_y ) && std::isfinite( bounds_max.m_z ) &&
+					     ( bounds_max.m_x - bounds_min.m_x > 1e-3f || bounds_max.m_y - bounds_min.m_y > 1e-3f ||
+					       bounds_max.m_z - bounds_min.m_z > 1e-3f ) ) {
+						for ( int i = 0; i < 8; ++i )
+							box[ i ] = c_vector( ( i & 1 ) ? bounds_max.m_x : bounds_min.m_x, ( i & 2 ) ? bounds_max.m_y : bounds_min.m_y,
+							                     ( i & 4 ) ? bounds_max.m_z : bounds_min.m_z );
+
+						box_ok = true;
+					}
+				}
+
+				if ( !box_ok && hull_ok ) {
+					for ( int i = 0; i < 8; ++i )
+						box[ i ] = hull[ i ];
+
+					box_ok = true;
+				}
+
+				if ( !box_ok ) {
+					scissor_valid = false;
+				} else {
+					const int hit = project_box( box, scissor_lo, scissor_hi );
+
+					if ( hit < 0 )
+						scissor_valid = false;
+					else if ( hit > 0 )
+						scissor_any = true;
+				}
+
+				if ( !anchor || !hull_ok )
+					return;
+
+				float lo[ 2 ] = { 1e9f, 1e9f }, hi[ 2 ] = { -1e9f, -1e9f };
+
+				if ( project_box( hull, lo, hi ) != 1 )
 					return; /* a corner behind the camera: no box, the pixel falls to its neighbour or the screen sweep */
-				lo[ 0 ] = std::min( lo[ 0 ], ndc[ 0 ] );
-				lo[ 1 ] = std::min( lo[ 1 ], ndc[ 1 ] );
-				hi[ 0 ] = std::max( hi[ 0 ], ndc[ 0 ] );
-				hi[ 1 ] = std::max( hi[ 1 ], ndc[ 1 ] );
+
+				add_box( lo, hi, static_cast< float >( entity->get_index( ) ) * 0.17f );
+			} );
+
+			/* no players = empty union: scissor to a 1 px box ( the mask is empty, nothing to draw ) */
+			if ( scissor_valid ) {
+				settings.m_scissor_valid = true;
+				settings.m_scissor[ 0 ]  = scissor_any ? scissor_lo[ 0 ] : 0.f;
+				settings.m_scissor[ 1 ]  = scissor_any ? scissor_lo[ 1 ] : 0.f;
+				settings.m_scissor[ 2 ]  = scissor_any ? scissor_hi[ 0 ] : 0.f;
+				settings.m_scissor[ 3 ]  = scissor_any ? scissor_hi[ 1 ] : 0.f;
 			}
+		}
 
-			add_box( lo, hi, static_cast< float >( entity->get_index( ) ) * 0.17f );
-		} );
-
-		settings.m_wave_anchor[ 0 ] = anchor_glow ? 1.f : 0.f;
-		settings.m_wave_anchor[ 1 ] = static_cast< float >( n );
-		settings.m_wave_anchor[ 2 ] = anchor_outline ? 1.f : 0.f;
+		if ( anchor ) {
+			settings.m_wave_anchor[ 0 ] = anchor_glow ? 1.f : 0.f;
+			settings.m_wave_anchor[ 1 ] = static_cast< float >( n );
+			settings.m_wave_anchor[ 2 ] = anchor_outline ? 1.f : 0.f;
+		}
 	}
 
 	if ( settings.m_inner_bones && have_view ) {
@@ -780,9 +870,14 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 	D3DVIEWPORT9 old_viewport{ };
 	RECT old_scissor{ };
 	DWORD fvf = 0;
-	/* c0..c13 settings, c15 wave anchor, c16..c47 player boxes, c48..c79 their phases, c80..c82 class 3 colours */
-	constexpr UINT k_constant_count = 83;
-	float old_constants[ k_constant_count ][ 4 ]{ };
+	/* c0..c15 settings / wave anchor, c16..c47 player boxes, c48..c79 their phases, c80..c82 class 3 colours.
+	   boxes only exist with a body anchored wave, so only save the registers this pass actually writes */
+	constexpr UINT k_constant_low   = 16;
+	constexpr UINT k_constant_boxes = 64; /* c16..c79 */
+	const int boxes                 = static_cast< int >( settings.m_wave_anchor[ 1 ] );
+	float old_constants_low[ k_constant_low ][ 4 ]{ };
+	float old_constants_high[ 3 ][ 4 ]{ };
+	float old_constants_boxes[ k_constant_boxes ][ 4 ]{ };
 
 	constexpr D3DRENDERSTATETYPE k_states[ ] = { D3DRS_STENCILENABLE,   D3DRS_TWOSIDEDSTENCILMODE, D3DRS_STENCILFUNC,      D3DRS_STENCILREF,
 		                                         D3DRS_STENCILMASK,     D3DRS_STENCILWRITEMASK,    D3DRS_STENCILFAIL,      D3DRS_STENCILZFAIL,
@@ -827,7 +922,12 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 	device->GetFVF( &fvf );
 	device->GetViewport( &old_viewport );
 	device->GetScissorRect( &old_scissor );
-	device->GetPixelShaderConstantF( 0, old_constants[ 0 ], k_constant_count );
+	device->GetPixelShaderConstantF( 0, old_constants_low[ 0 ], k_constant_low );
+	device->GetPixelShaderConstantF( 80, old_constants_high[ 0 ], 3 );
+
+	if ( boxes > 0 )
+		device->GetPixelShaderConstantF( 16, old_constants_boxes[ 0 ], k_constant_boxes );
+
 	device->GetTexture( 0, &old_texture );
 	device->GetTexture( 1, &old_cover_texture );
 
@@ -875,6 +975,39 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 	const float radius          = std::ceil( settings.m_thickness );
 	const float constant_0[ 4 ] = { 1.f / width, 1.f / height, radius, settings.m_thickness };
 
+	/* scissor: the offscreen passes only carry data near the players, so they run over the player box instead of the
+	   frame. a pass that reads +-radius around its pixel gets a box 2x the radius wide, so no read touches a stale texel */
+	const float scissor_pad   = 2.f;
+	const float sigma_glow    = std::ceil( settings.m_gradient[ 2 ] );
+	const float sigma_outline = std::ceil( settings.m_thickness ) + 2.f;
+	const float sigma_inner   = std::ceil( settings.m_inner_reach[ 2 ] );
+
+	const auto set_scissor = [ & ]( const float reach ) {
+		if ( !settings.m_scissor_valid )
+			return;
+
+		const float half_width  = 0.5f * static_cast< float >( old_viewport.Width );
+		const float half_height = 0.5f * static_cast< float >( old_viewport.Height );
+
+		const float left   = std::clamp( view_left + ( settings.m_scissor[ 0 ] + 1.f ) * half_width - reach, 0.f, width - 1.f );
+		const float top    = std::clamp( view_top + ( 1.f - settings.m_scissor[ 3 ] ) * half_height - reach, 0.f, height - 1.f );
+		const float right  = std::clamp( view_left + ( settings.m_scissor[ 2 ] + 1.f ) * half_width + reach, 0.f, width );
+		const float bottom = std::clamp( view_top + ( 1.f - settings.m_scissor[ 1 ] ) * half_height + reach, 0.f, height );
+
+		RECT rect{ static_cast< LONG >( std::floor( left ) ), static_cast< LONG >( std::floor( top ) ),
+		           static_cast< LONG >( std::ceil( right ) ), static_cast< LONG >( std::ceil( bottom ) ) };
+
+		if ( rect.right <= rect.left )
+			rect.right = rect.left + 1;
+		if ( rect.bottom <= rect.top )
+			rect.bottom = rect.top + 1;
+
+		device->SetScissorRect( &rect );
+	};
+
+	if ( settings.m_scissor_valid )
+		device->SetRenderState( D3DRS_SCISSORTESTENABLE, TRUE );
+
 	device->SetVertexShader( nullptr );
 	device->SetVertexDeclaration( nullptr );
 	device->SetFVF( D3DFVF_XYZRHW | D3DFVF_TEX1 );
@@ -899,7 +1032,7 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 	device->SetPixelShaderConstantF( 82, settings.m_glow_third_outer, 1 );
 
 	/* player boxes: ndc -> this target's uv through the view rect, like the capsules */
-	if ( const int boxes = static_cast< int >( settings.m_wave_anchor[ 1 ] ); boxes > 0 ) {
+	if ( boxes > 0 ) {
 		const float half_width  = 0.5f * static_cast< float >( old_viewport.Width );
 		const float half_height = 0.5f * static_cast< float >( old_viewport.Height );
 		float uv_boxes[ settings_t::k_max_boxes ][ 4 ]{ };
@@ -927,6 +1060,7 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 		device->Clear( 0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB( 0, 0, 0, 0 ), 1.f, 0 );
 		device->SetRenderState( D3DRS_STENCILENABLE, TRUE );
 		device->SetPixelShader( this->m_fill_shader );
+		set_scissor( 1.f ); /* refs only live inside the player box, the target is cleared full anyway */
 
 		for ( int i = 0; i < settings.m_fill_count; ++i ) {
 			const fill_t& fill = settings.m_fills[ i ];
@@ -947,6 +1081,10 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 
 		// read done: zero the source's ref bits in the frame stencil, colour untouched
 		if ( settings.m_clear.m_write ) {
+			/* the frame stencil is not ours: clear it over the whole frame like before the scissor */
+			if ( settings.m_scissor_valid )
+				device->SetRenderState( D3DRS_SCISSORTESTENABLE, FALSE );
+
 			device->SetRenderState( D3DRS_COLORWRITEENABLE, 0 );
 			device->SetRenderState( D3DRS_STENCILFUNC, D3DCMP_EQUAL );
 			device->SetRenderState( D3DRS_STENCILREF, settings.m_clear.m_ref );
@@ -956,6 +1094,9 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 			draw_rect( view_left, view_top, view_right, view_bottom );
 			device->SetRenderState( D3DRS_STENCILPASS, D3DSTENCILOP_KEEP );
 			device->SetRenderState( D3DRS_STENCILWRITEMASK, 0 );
+
+			if ( settings.m_scissor_valid )
+				device->SetRenderState( D3DRS_SCISSORTESTENABLE, TRUE );
 		}
 
 		device->SetRenderState( D3DRS_STENCILMASK, 0xffffffff );
@@ -972,14 +1113,15 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 	device->SetDepthStencilSurface( nullptr );
 
 	if ( masked && settings.m_phase != settings_t::phase_capture ) {
-		/* offscreen passes run over the whole target so the frame passes never read a stale texel.
-		   ponytail: full screen passes, empty px run every tap; scissor to player boxes if it shows in frame time */
+		/* offscreen passes run inside the player box (+2x their reach) so the frame passes never read a stale texel
+		   outside it. invalid box = full target, the old behaviour */
 		device->SetTexture( 0, this->m_mask_texture );
 		device->SetTexture( 1, this->m_mask_texture );
 
 		if ( settings.m_outline ) {
 			device->SetRenderTarget( 0, this->m_distance_surface );
 			device->SetPixelShader( this->m_rows_shader );
+			set_scissor( 2.f * sigma_outline + scissor_pad );
 			draw_rect( 0.f, 0.f, width, height );
 		}
 
@@ -988,6 +1130,10 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 			device->SetRenderTarget( 0, this->m_blur_surface );
 
 			if ( settings.m_inner_bones ) {
+				/* capsule quads: geometry bounded and the target is cleared full, so a full composite reads zeros */
+				if ( settings.m_scissor_valid )
+					device->SetRenderState( D3DRS_SCISSORTESTENABLE, FALSE );
+
 				struct capsule_vertex_t {
 					float m_x, m_y, m_z, m_rhw, m_a[ 2 ], m_b[ 2 ], m_sigma[ 2 ], m_pad[ 2 ];
 				};
@@ -1034,6 +1180,7 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 				}
 			} else {
 				device->SetPixelShader( this->m_blur_shader );
+				set_scissor( 2.f * sigma_inner + scissor_pad );
 				draw_rect( 0.f, 0.f, width, height );
 			}
 
@@ -1043,6 +1190,10 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 			device->SetRenderState( D3DRS_SRCBLEND, D3DBLEND_ONE );
 			device->SetPixelShader( settings.m_inner_bones ? this->m_bone_shader : this->m_inner_shader );
 			device->SetTexture( 0, this->m_blur_texture );
+
+			if ( !settings.m_inner_bones )
+				set_scissor( sigma_inner + scissor_pad );
+
 			draw_rect( view_left, view_top, view_right, view_bottom );
 
 			device->SetRenderState( D3DRS_ALPHABLENDENABLE, FALSE );
@@ -1050,11 +1201,15 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 			device->SetRenderState( D3DRS_SRCBLEND, D3DBLEND_SRCALPHA );
 			device->SetTexture( 0, this->m_mask_texture );
 			device->SetPixelShaderConstantF( 7, settings.m_gradient, 1 );
+
+			if ( settings.m_scissor_valid )
+				device->SetRenderState( D3DRS_SCISSORTESTENABLE, TRUE );
 		}
 
 		if ( settings.m_glow ) {
 			device->SetRenderTarget( 0, this->m_blur_surface );
 			device->SetPixelShader( this->m_blur_shader );
+			set_scissor( 2.f * sigma_glow + scissor_pad );
 			draw_rect( 0.f, 0.f, width, height );
 		}
 
@@ -1095,6 +1250,7 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 			device->SetRenderState( D3DRS_SRCBLEND, D3DBLEND_ONE );
 			device->SetPixelShader( this->m_glow_shader );
 			device->SetTexture( 0, this->m_blur_texture );
+			set_scissor( sigma_glow + scissor_pad );
 			composite( );
 			device->SetRenderState( D3DRS_SRCBLEND, D3DBLEND_SRCALPHA );
 		}
@@ -1102,6 +1258,7 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 		if ( settings.m_outline ) {
 			device->SetPixelShader( this->m_columns_shader );
 			device->SetTexture( 0, this->m_distance_texture );
+			set_scissor( sigma_outline + scissor_pad );
 			composite( );
 		}
 	}
@@ -1111,7 +1268,12 @@ bool n_player_stencil::impl_t::draw( IDirect3DDevice9* device, IDirect3DSurface9
 	device->SetViewport( &old_viewport );
 	device->SetScissorRect( &old_scissor );
 
-	device->SetPixelShaderConstantF( 0, old_constants[ 0 ], k_constant_count );
+	device->SetPixelShaderConstantF( 0, old_constants_low[ 0 ], k_constant_low );
+	device->SetPixelShaderConstantF( 80, old_constants_high[ 0 ], 3 );
+
+	if ( boxes > 0 )
+		device->SetPixelShaderConstantF( 16, old_constants_boxes[ 0 ], k_constant_boxes );
+
 	device->SetPixelShader( old_pixel_shader );
 	device->SetVertexShader( old_vertex_shader );
 
