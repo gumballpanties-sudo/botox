@@ -581,6 +581,7 @@ namespace n_variables
 		ADD_VARIABLE( c_color, m_players_skeleton_color, c_color( 255, 255, 255, 255 ) );
 		ADD_VARIABLE( int, m_players_skeleton_type, 0 );
 		ADD_VARIABLE( float, m_players_skeleton_thickness, 1.f );
+		ADD_VARIABLE( bool, m_players_skeleton_circle_joints, false );
 		ADD_VARIABLE( bool, m_players_skeleton_visibility_colors, false );
 		ADD_VARIABLE( c_color, m_players_skeleton_visible_color, c_color( 255, 255, 255, 255 ) );
 		ADD_VARIABLE( c_color, m_players_skeleton_invisible_color, c_color( 255, 90, 90, 255 ) );

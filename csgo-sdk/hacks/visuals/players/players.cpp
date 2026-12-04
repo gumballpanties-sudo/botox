@@ -1614,6 +1614,9 @@ void n_players::draw_player( const esp_player_t& player, const projector_t& w2s,
 						c_vector( bone_matrix[ 6 ][ 0 ][ 3 ], bone_matrix[ 6 ][ 1 ][ 3 ], bone_matrix[ 6 ][ 2 ][ 3 ] ) + upper_direction * 0.5f;
 
 					const bool smooth = GET_VARIABLE( g_variables.m_players_skeleton_type, int ) == 2;
+					const bool circle_joints = GET_VARIABLE( g_variables.m_players_skeleton_circle_joints, bool );
+					bool joint_visible[ 129 ]{ };
+					c_vector_2d joint_screen[ 129 ]{ };
 					std::vector< skeleton_edge_t > edges;
 
 					for ( int i = 0; i < studio_model->n_bones && i < 128; i++ ) {
@@ -1655,6 +1658,12 @@ void n_players::draw_player( const esp_player_t& player, const projector_t& w2s,
 
 						if ( w2s( child_position, child_screen_position ) &&
 						     w2s( parent_position, parent_screen_position ) ) {
+							if ( circle_joints ) {
+								joint_visible[ i == 5 ? 128 : i ] = true;
+								joint_screen[ i == 5 ? 128 : i ] = child_screen_position;
+								joint_visible[ parent_node ] = true;
+								joint_screen[ parent_node ] = parent_screen_position;
+							}
 							out.emplace_back(
 								e_draw_type::draw_type_line,
 								std::make_any< line_draw_object_t >(
@@ -1664,9 +1673,24 @@ void n_players::draw_player( const esp_player_t& player, const projector_t& w2s,
 						}
 					}
 
-					if ( smooth )
+					if ( smooth ) {
 						push_smooth_skeleton( edges, skeleton_color.get_u32( alpha ),
 						                      GET_VARIABLE( g_variables.m_players_skeleton_thickness, float ), w2s, out );
+						if ( circle_joints )
+							for ( const auto& edge : edges ) {
+								joint_visible[ edge.m_child ] = w2s( edge.m_child_pos, joint_screen[ edge.m_child ] );
+								joint_visible[ edge.m_parent ] = w2s( edge.m_parent_pos, joint_screen[ edge.m_parent ] );
+							}
+					}
+
+					if ( circle_joints ) {
+						const float radius = std::max( 3.f, GET_VARIABLE( g_variables.m_players_skeleton_thickness, float ) );
+						for ( int node = 0; node < 129; ++node )
+							if ( joint_visible[ node ] )
+								out.emplace_back( e_draw_type::draw_type_filled_circle,
+								                  std::make_any< filled_circle_draw_object_t >( joint_screen[ node ], radius,
+								                                                                skeleton_color.get_u32( alpha ), 16 ) );
+					}
 				}
 			}
 		};

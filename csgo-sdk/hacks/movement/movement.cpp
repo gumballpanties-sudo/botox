@@ -1,6 +1,7 @@
 #include "movement.h"
 #include "movement_internal.h"
 #include "surf_steer.h"
+#include "surf_corner_cmd.h"
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -3537,9 +3538,11 @@ void n_movement::impl_t::pixel_surf( float  )
 		return;
 	}
 
-	if ( !latched && !wall_detected && !ps_wall_ahead( n_tick::ticks( 8 ) ) )
+	const bool steer_active = g_input.check_input( &GET_VARIABLE( g_variables.m_pixel_surf_steer_key, key_bind_t ) ) &&
+	                          std::fabsf( g_prediction.backup_data.m_velocity.m_z - g_prediction.get_engine_target_predict_z_velocity() ) < .01f;
+	if ( !latched && !steer_active && !wall_detected && !ps_wall_ahead( n_tick::ticks( 8 ) ) )
 		return;
-	if ( !latched && n_tick::cmd_clock_left( ) <= 0ll )
+	if ( !latched && !steer_active && n_tick::cmd_clock_left( ) <= 0ll )
 		return;
 
 	c_user_cmd* cmd   = g_ctx.m_cmd;
@@ -3556,7 +3559,7 @@ void n_movement::impl_t::pixel_surf( float  )
 			botox_dbg_log( "PSU: sims=%d cuts=%d skips=%d", st_sims, st_cuts, st_skips );
 		st_sims = st_cuts = st_skips = 0;
 	}
-	if ( !latched && n_tick::ticks( 1 ) > 1 && s_miss_tick >= 0 && cmd->m_tick_count - s_miss_tick == 1 && s_miss_buttons == cmd->m_buttons ) {
+	if ( !latched && !steer_active && n_tick::ticks( 1 ) > 1 && s_miss_tick >= 0 && cmd->m_tick_count - s_miss_tick == 1 && s_miss_buttons == cmd->m_buttons ) {
 		++st_skips;
 		return;
 	}
@@ -3635,7 +3638,26 @@ void n_movement::impl_t::pixel_surf( float  )
 		for ( int k = 0; k < cnt; k++ )
 			if ( ns[ k ].m_z == 0.f && ( pick < 0 || fr[ k ] < fr[ pick ] ) )
 				pick = k;
-		if ( g_input.check_input( &GET_VARIABLE( g_variables.m_pixel_surf_steer_key, key_bind_t ) ) && keys_free && pinned( g_prediction.backup_data.m_velocity ) &&
+		const float brake_accel = steer_active ? g_convars.float_or( HASH_BT( "sv_airaccelerate" ), 12.f ) * n_tick::engine_interval() * g_ctx.m_local->get_surface_friction() : 0.f;
+		const float brake_wish = steer_active ? air_wish_speed( cmd ) : 0.f;
+		if ( steer_active && keys_free && pinned( g_prediction.backup_data.m_velocity ) ) {
+			const float crop = ( cmd->m_buttons & in_duck || g_ctx.m_local->get_flags() & fl_ducking ) ? .34f : 1.f;
+			const int base = g_ctx.m_local->get_tick_base();
+			const bool turned = surf_steer::corner_cmd( *cmd, g_prediction.backup_data.m_origin, g_prediction.backup_data.m_velocity,
+				brake_accel, brake_wish, crop, g_ctx.old_view_point.m_y, [&]( c_user_cmd trial ) {
+					if ( budget.expired() )
+						return false;
+					g_prediction.restore_entity_to_predicted_frame( frame );
+					g_ctx.m_local->get_tick_base() = base;
+					g_prediction.begin( g_ctx.m_local, &trial );
+					g_prediction.end( g_ctx.m_local );
+					return !( g_ctx.m_local->get_flags() & fl_onground ) && g_ctx.m_local->get_move_type() == move_type_walk && pinned( g_ctx.m_local->get_velocity() );
+				} );
+			g_prediction.restore_entity_to_predicted_frame( frame );
+			if ( turned )
+				return 6;
+		}
+		if ( steer_active && keys_free && pinned( g_prediction.backup_data.m_velocity ) &&
 		     ( latched || pick >= 0 ) ) {
 			const auto& vel = g_prediction.backup_data.m_velocity;
 			const float wish_yaw = ( m_user_forward_move_raw || m_user_side_move_raw )
@@ -3661,7 +3683,7 @@ void n_movement::impl_t::pixel_surf( float  )
 				surf_steer::set_heading( yaw, cmd->m_view_point.m_y, cmd->m_forward_move, cmd->m_side_move );
 				c_user_cmd follow = *cmd;
 				surf_steer::set_heading( follow_yaw, follow.m_view_point.m_y, follow.m_forward_move, follow.m_side_move );
-				return keeps_pin( 3, &follow ) ? surf_steer::progress( wish_yaw, kp_v.m_x, kp_v.m_y ) : surf_steer::lost;
+				return keeps_pin( surf_steer::look_ticks( vel.length_2d(), brake_accel * brake_wish ), &follow ) ? surf_steer::progress( wish_yaw, kp_v.m_x, kp_v.m_y ) : surf_steer::lost;
 			};
 			float chosen = 0.f;
 			if ( surf_steer::find( wish_yaw, wall_yaw, probe, chosen, next_yaw ) ) {

@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include "c:/Users/huber/Desktop/botox/csgo-sdk/dependencies/json/json.hpp"
+#include "dependencies/json/json.hpp"
 #pragma comment( lib, "winhttp.lib" )
 namespace n_media_player { struct impl_t { struct lyric_line_t { double m_start_ms; std::string m_text; }; }; }
 namespace {

@@ -4,11 +4,34 @@
 #include <limits>
 
 namespace surf_steer {
-	// Cast at the lip just below the feet. Back up by the hull radius so the
-	// old wall can still be found on the tick between perpendicular faces.
-	template <class Trace, class Try>
-	bool axial_end( float x, float y, float vx, float vy, float radius, float dt,
-	                float accel, float max_wish, float crop, Trace trace, Try try_press );
+	struct exit_face {
+		float nx{}, ny{}, tx{}, ty{}, plane{};
+	};
+
+	template <class Try>
+	bool follow_face( const exit_face& face, float x, float y, float vx, float vy, float dt, float accel, float wish, float crop, Try try_press )
+	{
+		const float gap = x * face.nx + y * face.ny - face.plane;
+		if ( gap <= 0.f || gap > .04f || accel <= 0.f || crop <= 0.f || dt <= 0.f )
+			return false;
+		const float normal_speed = vx * face.nx + vy * face.ny;
+		const float along_speed = vx * face.tx + vy * face.ty;
+		for ( float gain : { .75f, .4f, 0.f } ) {
+			const float dn = -gap * 1.01f / dt - normal_speed;
+			const float dv = std::fmax( 0.f, std::fmin( gain * accel * wish, 29.f - along_speed ) );
+			const float delta = std::hypot( dn, dv );
+			if ( delta < 1e-8f )
+				continue;
+			const float dot = (dn * normal_speed + dv * along_speed) / delta;
+			const float len = std::fmax( delta / accel, dot + delta );
+			if ( len > wish || dot + delta > 30.f )
+				continue;
+			const float scale = len / (crop * delta);
+			if ( try_press( (dn * face.nx + dv * face.tx) * scale, (dn * face.ny + dv * face.ty) * scale ) )
+				return true;
+		}
+		return false;
+	}
 	// Axial outside corner. Coordinates increase away from the riding wall (a)
 	// and toward the end of the lip (b). Try accepts only engine-predicted pins.
 	template <class Try>
@@ -42,8 +65,7 @@ namespace surf_steer {
 						return true;
 			return false;
 		}
-		// Choose the largest next speed whose remaining discrete braking steps
-		// fit before the transfer. Leave enough acceleration to turn on arrival.
+		// Leave room for this tick of travel and the remaining braking distance.
 		const float terminal = brake * .45f;
 		const float allowed = std::sqrt( brake * brake + 2.f * brake * left / dt ) - brake;
 		const float speed = left / dt <= terminal ? left / dt : (std::max)( vb - brake, (std::min)( vb, allowed ) );
@@ -59,9 +81,10 @@ namespace surf_steer {
 		return false;
 	}
 
+	// Trace behind the leading hull corner to find the old face during transfer.
 	template <class Trace, class Try>
 	bool axial_end( float x, float y, float vx, float vy, float radius, float dt,
-	                float accel, float max_wish, float crop, Trace trace, Try try_press )
+	                float accel, float max_wish, float crop, Trace trace, Try try_press, exit_face& exit )
 	{
 		const bool along_y = std::fabs( vy ) > std::fabs( vx );
 		const float dir = std::copysign( 1.f, along_y ? vy : vx );
@@ -87,8 +110,11 @@ namespace surf_steer {
 			if ( !trace( inset*nx + (b+look)*tx, inset*ny + (b+look)*ty, inset*nx + back*tx,
 			             inset*ny + back*ty, tx, ty, tip ) || tip + radius - b > look )
 				continue;
-			return round_end( a, b, vx*nx + vy*ny, vb, wall, tip + radius, dt, accel, max_wish, crop,
+			const bool ok = round_end( a, b, vx*nx + vy*ny, vb, wall, tip + radius, dt, accel, max_wish, crop,
 			                  [&]( float normal, float travel ) { return try_press( normal*nx + travel*tx, normal*ny + travel*ty ); } );
+			if ( ok && b > tip + radius )
+				exit = { tx, ty, -nx, -ny, tip + radius };
+			return ok;
 		}
 		return false;
 	}

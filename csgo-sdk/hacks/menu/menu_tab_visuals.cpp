@@ -327,6 +327,8 @@ void n_menu::impl_t::tab_visuals( )
 						ImGui::SliderFloat( "thickness##player skeleton",
 					                        &GET_VARIABLE( g_variables.m_players_skeleton_thickness, float ), 0.5f, 5.f, "%.1f px",
 					                        ImGuiSliderFlags_AlwaysClamp );
+						ImGui::Checkbox( "circle joints##player skeleton",
+						                 &GET_VARIABLE( g_variables.m_players_skeleton_circle_joints, bool ) );
 					},
 					ImVec2( 220.f, -1.f ) );
 			}
