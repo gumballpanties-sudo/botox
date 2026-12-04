@@ -696,6 +696,8 @@ void n_menu::impl_t::tab_movement( )
 						ImGui::Label( "pixel surf keybind" );
 						ImGui::Keybind( "pixel surf key", &GET_VARIABLE( g_variables.m_pixel_surf_key, key_bind_t ) );
 						ImGui::Checkbox( "strafe into wall##pswallstrafe", &GET_VARIABLE( g_variables.m_pixel_surf_wall_strafe, bool ) );
+						ImGui::Label( "steer and follow corners" );
+						ImGui::Keybind( "pixel surf steer key", &GET_VARIABLE( g_variables.m_pixel_surf_steer_key, key_bind_t ) );
 						ImGui::Checkbox( "bounce off end wall##psbounce", &GET_VARIABLE( g_variables.m_pixel_surf_bounce, bool ) );
 
 						ImGui::Combo( "detection sound##pssound", &GET_VARIABLE( g_variables.m_pixel_surf_sound, int ),
@@ -838,6 +840,8 @@ void n_menu::impl_t::tab_movement( )
 						                   { "ducking", "standing" }, GET_VARIABLE( g_variables.m_texture_bug_types, std::vector< bool > ).size( ) );
 						ImGui::Checkbox( "auto crouch##tbautoduck", &GET_VARIABLE( g_variables.m_texture_bug_auto_duck, bool ) );
 						ImGui::Checkbox( "wallstrafe##tbws", &GET_VARIABLE( g_variables.m_texture_bug_wallstrafe, bool ) );
+						ImGui::Label( "steer and follow corners" );
+						ImGui::Keybind( "texture bug steer key", &GET_VARIABLE( g_variables.m_texture_bug_steer_key, key_bind_t ) );
 
 						ImGui::Combo( "detection sound##tbsound", &GET_VARIABLE( g_variables.m_texture_bug_sound, int ),
 						              "none\0arena switch\0button\0money\0beep\0custom\0" );
@@ -1817,6 +1821,12 @@ void n_menu::impl_t::tab_movement( )
 			}
 			ImGui::Checkbox( "original playback viewangles", &GET_VARIABLE( g_variables.m_movement_rec_lockva, bool ) );
 			ImGui::Combo( "playback yaw", &GET_VARIABLE( g_variables.m_movement_rec_yaw, int ), "original\0left\0right\0backwards\0spinning\0" );
+			if ( GET_VARIABLE( g_variables.m_movement_rec_yaw, int ) != 0 ) {
+				ImGui::Label( "fake viewangle" );
+				ImGui::Keybind( "recorder fake view key", &GET_VARIABLE( g_variables.m_movement_rec_keyfakeview, key_bind_t ) );
+				ImGui::SliderFloat( "fake view blend##recorder", &GET_VARIABLE( g_variables.m_movement_rec_fake_blend, float ), 0.f, 1.f,
+				                    GET_VARIABLE( g_variables.m_movement_rec_fake_blend, float ) > 0.01f ? "%.2f s" : "off" );
+			}
 			if ( GET_VARIABLE( g_variables.m_movement_rec_yaw, int ) == 4 )
 				ImGui::SliderFloat( "spin speed##recorder", &GET_VARIABLE( g_variables.m_movement_rec_spin_speed, float ), -1800.f, 1800.f, "%.0f deg/s" );
 			ImGui::SliderFloat( "smooth start##recorder", &GET_VARIABLE( g_variables.m_movement_rec_smooth_start, float ), 0.f, 3.f,
@@ -1825,6 +1835,7 @@ void n_menu::impl_t::tab_movement( )
 			                    GET_VARIABLE( g_variables.m_movement_rec_smooth_end, float ) > 0.01f ? "%.2f s" : "off" );
 			ImGui::Checkbox( "lock while aiming to position", &GET_VARIABLE( g_variables.m_movement_rec_lockgoingtostart, bool ) );
 			ImGui::Checkbox( "stop playback on movement", &GET_VARIABLE( g_variables.m_movement_rec_stop_on_move, bool ) );
+			ImGui::Checkbox( "record after interrupt", &GET_VARIABLE( g_variables.m_movement_rec_take_over_rec, bool ) );
 			ImGui::Checkbox( "force same weapons", &GET_VARIABLE( g_variables.m_movement_rec_force_weapon, bool ) );
 
 			/* press actions: a style ( always on / toggle ) would fire them on every menu close */

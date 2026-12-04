@@ -44,6 +44,11 @@ namespace n_tick
 
 	inline float scale( ) { return std::clamp( 64.f * interval( ), 0.25f, 4.f ); }
 
+	/* scale / ticks off the engine ipt = what prediction sims step ( prediction.cpp frame_time ). code that counts SIM ticks
+	   uses these, never the 128 checkbox: forced 1/128 on a 64 server made eb expect half-tick physics */
+	inline float engine_scale( ) { return std::clamp( 64.f * engine_interval( ), 0.25f, 4.f ); }
+	inline int engine_ticks( int ticks_at_64 ) { return std::max( 1, static_cast< int >( std::round( static_cast< float >( ticks_at_64 ) / engine_scale( ) ) ) ); }
+
 	inline long long qpc_freq( )
 	{
 		static const long long freq = [ ] {

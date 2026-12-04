@@ -145,8 +145,8 @@ void n_edgebug::impl_t::dna_post( c_user_cmd* cmd )
 		}
 		/* contact far ( or none ): search every 2nd tick, a far bug found 1 tick later is the same bug */
 		static int s_last_search = -1;
-		const bool far_skip = !dna_rising && ticklimit > 0 && ( reach < 0 || reach > n_tick::ticks( 16 ) ) && s_last_search >= 0 && tick_count > s_last_search &&
-		                      tick_count - s_last_search < n_tick::ticks( 2 );
+		const bool far_skip = !dna_rising && ticklimit > 0 && ( reach < 0 || reach > n_tick::engine_ticks( 16 ) ) && s_last_search >= 0 && tick_count > s_last_search &&
+		                      tick_count - s_last_search < n_tick::engine_ticks( 2 );
 		if ( far_skip )
 			still_runs = false;
 		else

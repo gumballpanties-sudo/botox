@@ -91,11 +91,57 @@ namespace
 		return GET_VARIABLE( g_variables.m_movement_rec_lockva, bool ) || GET_VARIABLE( g_variables.m_movement_rec_yaw, int ) != 0;
 	}
 
+	/* fake view bind off = route plays its recorded view. style 0 = on even with menu open ( check_input_live says off there ) */
+	bool fake_view_on( )
+	{
+		auto& k = GET_VARIABLE( g_variables.m_movement_rec_keyfakeview, key_bind_t );
+		return k.m_key_style == 0 || g_input.check_input_live( &k );
+	}
+
 	float smoothstep01( float t )
 	{
 		t = std::clamp( t, 0.f, 1.f );
 		return t * t * ( 3.f - 2.f * t );
 	}
+
+	/* fake view bind blend: offset weight eases to the bind ( 1 on, 0 off ) over dur s realtime. wrap k fixed
+	   for the whole blend: spin offset never scaled whole ( sweeps turns ), never re-wrapped mid blend ( jump at
+	   +-180 ). new playback ( play_t0 changed ) = snap to the bind. tf2/css RecFakeBlend = same math */
+	struct fake_blend_t {
+		bool on = true;
+		float t0 = -1e30f, w0 = 1.f, k = 0.f, play_t0 = -1e30f;
+
+		float weight( float now, float dur ) const
+		{
+			const float target = on ? 1.f : 0.f;
+			if ( dur <= 0.01f || now - t0 >= dur )
+				return target;
+			return w0 + ( target - w0 ) * smoothstep01( ( now - t0 ) / dur );
+		}
+
+		float apply( float offset, bool want, float now, float dur, float play_t0_now )
+		{
+			if ( play_t0_now != play_t0 ) {
+				play_t0 = play_t0_now;
+				on      = want;
+				t0      = -1e30f;
+			} else if ( want != on ) {
+				const float w = weight( now, dur );
+				if ( w <= 0.f || w >= 1.f )
+					k = std::round( offset / 360.f );
+				w0 = w;
+				t0 = now;
+				on = want;
+			}
+			const float w = weight( now, dur );
+			if ( w >= 1.f )
+				return offset;
+			if ( w <= 0.f )
+				return 0.f;
+			return ( offset - k * 360.f ) * w;
+		}
+	};
+	fake_blend_t g_fake_blend{ }; /* cmd + frame stage, both game thread */
 
 	/* clipper: under 1 u/s before this cmd on ground ( ladder / noclip too when only ending: the approach can't steer there ) */
 	bool at_rest( const bool ground_only )
@@ -805,17 +851,21 @@ void n_movement_recorder::impl_t::force_stop( bool keep_played )
 	m_approach_ticks = 0;
 	m_cmd_live       = false;
 
-	/* take over: keep the ticks really sent ( m_play_capture ) and go on recording, clipper session too */
+	/* take over: ticks really sent ( m_play_capture ) seed the clipper session; go on recording only if opted in */
 	if ( keep_played && was_playing && !m_play_capture.empty( ) ) {
-		m_recording_frames = m_play_capture;
-		m_recording        = true;
+		const bool rec = GET_VARIABLE( g_variables.m_movement_rec_take_over_rec, bool );
+		if ( rec ) {
+			m_recording_frames = m_play_capture;
+			m_recording        = true;
+		}
 		if ( GET_VARIABLE( g_variables.m_movement_rec_clipper, bool ) ) {
 			m_clip_session.assign( m_play_capture.begin( ), m_play_capture.end( ) );
 			m_clip_active      = true;
 			m_clip_rolled      = false;
 			m_clip_still_ticks = 0;
 		}
-		movement_add_window( 0, "took over at tick " + std::to_string( m_play_capture.size( ) ) + ", recording" );
+		if ( rec )
+			movement_add_window( 0, "took over at tick " + std::to_string( m_play_capture.size( ) ) + ", recording" );
 	}
 	m_play_capture.clear( );
 	sync_binds( );
@@ -1021,18 +1071,21 @@ float n_movement_recorder::impl_t::yaw_offset( size_t idx ) const
 	const float n = static_cast< float >( m_play_frames.size( ) - 1 );
 	const float m = std::clamp( GET_VARIABLE( g_variables.m_movement_rec_smooth_end, float ) * static_cast< float >( server_tickrate( ) ), 0.f, n );
 	const float i = std::min( static_cast< float >( idx ), n );
+	auto blend    = [ & ]( float off ) {
+		return g_fake_blend.apply( off, fake_view_on( ), now_real( ), GET_VARIABLE( g_variables.m_movement_rec_fake_blend, float ), m_smooth_t0 );
+	};
 
 	if ( mode == 4 ) {
 		const float s = GET_VARIABLE( g_variables.m_movement_rec_spin_speed, float ) / static_cast< float >( server_tickrate( ) );
 		const float e = n - m;
 		if ( m < 1.f || i <= e )
-			return s * i;
+			return blend( s * i );
 		const float d = i - e;
-		return s * ( e + d - d * d / ( 2.f * m ) );
+		return blend( s * ( e + d - d * d / ( 2.f * m ) ) );
 	}
 
 	const float base = mode == 1 ? 90.f : mode == 2 ? -90.f : 180.f;
-	return m < 1.f ? base : base * smoothstep01( ( n - i ) / m );
+	return blend( m < 1.f ? base : base * smoothstep01( ( n - i ) / m ) );
 }
 
 /* smooth start: blend from the view at play press to the route camera */

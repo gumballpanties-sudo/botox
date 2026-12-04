@@ -14,19 +14,21 @@ bool edge_surf_eb_end( bool& lift );
 extern void botox_dbg_log( const char* fmt, ... );
 
 namespace {
+	/* eb counts SIM ticks, sims step engine ipt: the 128 checkbox never reaches eb ( 12-04, forced 1/128 on 64 = bands / reach / cadence off 2x ) */
+	inline float eb_ipt( ) { return n_tick::engine_interval( ); }
+
 	inline float get_edgebug_half_gravity_per_tick( )
 	{
 		static auto sv_gravity = g_interfaces.m_convar->find_var( "sv_gravity" );
 		const float gravity = sv_gravity ? sv_gravity->get_float( ) : 800.f;
-		/* detector's gravity step; via n_tick so the 128 fix moves it. */
-		return gravity * 0.5f * n_tick::interval( );
+		return gravity * 0.5f * eb_ipt( );
 	}
 
 	/* tickrate rules live in tick_scale.h: per-tick * scale, tick count / scale, fall speeds untouched. */
-	inline float eb_tick_scale( ) { return n_tick::scale( ); }
+	inline float eb_tick_scale( ) { return n_tick::engine_scale( ); }
 
 	/* tick count in 64-tick units -> ticks on this server. */
-	inline int eb_ticks( int ticks_at_64 ) { return n_tick::ticks( ticks_at_64 ); }
+	inline int eb_ticks( int ticks_at_64 ) { return n_tick::engine_ticks( ticks_at_64 ); }
 
 	/* DETECTION BANDS: pure ORs of five shapes, one table each ( order irrelevant ).
 	   vz0 = vel.z BEFORE the sim tick, vz = after, g = half gravity per tick, s = tick scale. */
@@ -161,7 +163,7 @@ namespace {
 	{
 		if ( !hull.valid || window_ticks <= 0 )
 			return 0;
-		const float ipt    = n_tick::interval( );
+		const float ipt    = eb_ipt( );
 		const float window = static_cast< float >( window_ticks ) * ipt;
 		const float seg_t = window / static_cast< float >( segs );
 		c_vector maxs     = hull.maxs;
@@ -493,7 +495,7 @@ bool n_edgebug::impl_t::FindEdgeTarget( const int reach_tick, const int window_t
 		return false;
 	static auto sv_gravity = g_interfaces.m_convar->find_var( "sv_gravity" );
 	const float grav      = sv_gravity ? sv_gravity->get_float( ) : 800.f;
-	const float ipt       = n_tick::interval( );
+	const float ipt       = eb_ipt( );
 	const c_vector origin = local->get_abs_origin( );
 	/* one tick past first contact; no contact -> a third of the window. */
 	const int probe_tick = std::clamp( reach_tick >= 0 ? reach_tick + 1 : window_ticks / 3, 1, std::max( 1, window_ticks ) );
@@ -729,7 +731,7 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 		search_count = 4;
 	/* search window in SECONDS ( one slider, both modes ) -> ticks via n_tick. 2 s @128 = 256 = replay buffer. */
 	const float predict_time = std::clamp( GET_VARIABLE( g_variables.m_edgebug_predict_time, float ), 0.02f, 2.f );
-	int max_ticks = static_cast< int >( std::round( predict_time / n_tick::interval( ) ) );
+	int max_ticks = static_cast< int >( std::round( predict_time / eb_ipt( ) ) );
 	max_ticks = std::clamp( max_ticks, 1, n_edgebug::k_predicted_cmd_max );
 	/* orig_* = cmd as it is now ( maybe a wall feature's move ): restored on a no-find tick. */
 	int orig_buttons = cmd->m_buttons;
@@ -828,17 +830,17 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 		const float want_s = ( detection_mode >= 1 ? 0.45f : 0.30f ) * ( 1.f / 64.f ) *
 		                     static_cast< float >( gap_owned ) * ( near_geometry ? 1.f : 0.5f ) * effort;
 		/* enhanced / ebanat = deeper search, may own more of a tick. */
-		const float budget_share = std::min( std::min( 0.9f, ( detection_mode >= 1 ? 0.75f : 0.60f ) * std::max( 1.f, effort ) ), want_s / n_tick::interval( ) );
+		const float budget_share = std::min( std::min( 0.9f, ( detection_mode >= 1 ? 0.75f : 0.60f ) * std::max( 1.f, effort ) ), want_s / eb_ipt( ) );
 		/* runaway ceiling derived from the clock at 8 us/sim ( real sims ~20-25 ), so it only fires on a
 		   broken timer; never a tick-scaled sim count. floor = one pass of this window. */
 		const int MAX_PREDICTIONS = std::clamp(
-		    std::max( static_cast< int >( n_tick::interval( ) * 1000000.f * budget_share / 8.f ),
+		    std::max( static_cast< int >( eb_ipt( ) * 1000000.f * budget_share / 8.f ),
 		              run_ticks * ( detection_mode >= 1 ? 6 : 4 ) ), 16, 2048 );
 		n_tick::c_sim_budget budget;
 		/* 11-28 @128: cmd clock is 0.3 x a half tick = half 64's us, runs twice as long. extra = 64's cmd clock minus this one's,
-		   0 at 64. eb_lab @128: search 4.3 -> 9.2 %, guide 31.3 -> 34.8 % */
+		   0 at 64. eb_lab @128: search 4.3 -> 9.2 %, guide 31.3 -> 34.8 % ( 12-04 2x tried: 15.3 %, user refused the fps bill ) */
 		const float clock_extra_s = static_cast< float >( n_tick::k_cmd_share ) * std::max( 0.f, 1.f / 64.f - n_tick::engine_interval( ) );
-		budget.start( budget_share, 0.f, n_tick::search_eb, 1.f, false, clock_extra_s );
+		budget.start( budget_share, eb_ipt( ), n_tick::search_eb, 1.f, false, clock_extra_s );
 		/* measured cost of a full pass, for "don't start what you can't finish". */
 		long long worst_run_us = 0ll;
 		/* duck press window: 9u duck vs 12.5u fall step @64, 6.25 @128 -> finer timing, twice the ticks. */
@@ -880,7 +882,7 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 		for ( auto& row : s_eb_snap )
 			for ( auto& sn : row )
 				sn.slot = -1;
-		/* plan family for the log: 0 base 1 press 2 release 3 bend 4 ebanat 5 refine 6 wide press 7 wide release */
+		/* plan family for the log: 0 base 1 press 2 release 3 bend 4 ebanat 5 refine 6 wide press 7 wide release 8 auto release */
 		int fam_now = 0;
 		/* constant for the whole search. */
 		const float grav_tick = get_edgebug_half_gravity_per_tick( );
@@ -904,9 +906,10 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 		/* one pass. duck_at = press held from this tick ( -1 = variant's own rule ); undo_at = released
 		   and left released ( -1 = never ). bend = first |bend| ticks pushed across the velocity ( + right ), a fraction
 		   = the last tick pushed that much. from > 0 = resume at tick `from` off base variant from_v's snapshot; save = this
-		   base run stores its own. fills m_run_cmds, latches m_found, sets contact_tick. */
+		   base run stores its own. auto_rel = duck held, released on the tick the ducked feet sit 9 .. 9 + fall step over the ground
+		   under the hull ( never resumes off a snapshot ). fills m_run_cmds, latches m_found, sets contact_tick. */
 		auto run_variant = [ & ]( const int v, const int duck_at, const int undo_at = -1, const float bend = 0.f, const int from = -1,
-		                          const int from_v = -1, const bool save = false ) {
+		                          const int from_v = -1, const bool save = false, const bool auto_rel = false ) {
 			const long long run_started_us = budget.used_us( );
 			ReStorePrediction( );
 			m_strafe_side = 1.f; /* same opening side + yaw every run, so runs are comparable */
@@ -985,6 +988,7 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 			float pending_vz   = 0.f;
 			bool pending_duck  = false;
 			bool pending_lift  = false;
+			bool rel_done      = false;
 			/* end_pos taken at candidate time: a held candidate may latch ticks later. */
 			/* same variant landing within 4u of a kept plan = same path, not an alternative */
 			bool run_found = false;
@@ -1110,7 +1114,7 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 						wish.m_x = 0.f;
 						wish.m_y = rad2deg( atan2f( vel.m_y, vel.m_x ) ) + ( bend > 0.f ? -90.f : 90.f );
 						const float frac = std::min( 1.f, fabsf( bend ) - static_cast< float >( i ) );
-						cmd->m_forward_move = frac >= 1.f ? 450.f : std::min( 450.f, 30.f * frac / ( air_accel * n_tick::interval( ) ) );
+						cmd->m_forward_move = frac >= 1.f ? 450.f : std::min( 450.f, 30.f * frac / ( air_accel * eb_ipt( ) ) );
 						cmd->m_side_move    = 0.f;
 						CommitStrafe( cmd, wish );
 					}
@@ -1127,6 +1131,30 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 				   inside 0.4 s refused ( sv_timebetweenducks, :168 ). */
 				if ( undo_at >= 0 && i >= undo_at )
 					cmd->m_buttons &= ~in_duck;
+				/* AUTO RELEASE: the bug needs the feet to cross the lip top INSIDE a tick ( end of tick 0..2u over it = CategorizePosition
+				   lands you ). fall step @128 is half 64's, so most falls only snap. releasing ( -9u ) when the ducked feet are 9 .. 9 + step
+				   over the ground under the hull puts them 0 .. step over it, the crossing lands in that tick on any xy path */
+				if ( auto_rel && pending < 0 ) {
+					if ( rel_done )
+						cmd->m_buttons &= ~in_duck;
+					else {
+						cmd->m_buttons |= in_duck;
+						const float step = -( g_ctx.m_local->get_velocity( ).m_z - grav_tick ) * eb_ipt( );
+						const auto col   = g_ctx.m_local->get_collideable( );
+						if ( col && step > 0.f && ( g_ctx.m_local->get_flags( ) & ( fl_ducking | 1 ) ) == fl_ducking ) {
+							const c_vector feet = g_ctx.m_local->get_origin( );
+							ray_t ray( feet, c_vector( feet.m_x, feet.m_y, feet.m_z - 9.f - step ), col->get_obb_mins( ), col->get_obb_maxs( ) );
+							c_trace_filter filter( g_ctx.m_local );
+							trace_t tr;
+							g_interfaces.m_engine_trace->trace_ray( ray, mask_playersolid, &filter, &tr );
+							const float d = feet.m_z - tr.m_end.m_z;
+							if ( tr.m_fraction < 1.f && !tr.m_start_solid && tr.m_plane.m_normal.m_z >= 0.7f && d > 9.f && d < 9.f + step ) {
+								cmd->m_buttons &= ~in_duck;
+								rel_done = true;
+							}
+						}
+					}
+				}
 				if ( keep_duck )
 					cmd->m_buttons |= in_duck;
 				/* confirm tick is past the replay: real duck = plan's last bit ( m_ducked hold ) or the user's own,
@@ -1294,65 +1322,92 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 		/* PASS 0b: LIP REFINE ( eb_lab 10-31: strafe on 20.5% -> 52% of falls, strips 27 -> 64, pillars 27 -> 93 / 150 ).
 		   zero move ( 0 stand / 1 duck ) pushed square to the path for b ticks: grid +-2 +-6 +-12, then between two b that
 		   land on the lip / miss it the bug sits on the boundary, bisect b ( fractional last tick ). steers = to edge only */
-		int refine_runs = 0;
-		if ( GET_VARIABLE( g_variables.m_edgebug_lip_refine, bool ) && autostrafe && near_geometry && m_plan_count == 0 ) {
-			const int steps = std::clamp( GET_VARIABLE( g_variables.m_edgebug_refine_steps, int ), 1, 12 );
+		int refine_runs = 0, arel_runs = 0;
+		const int refine_steps = std::clamp( GET_VARIABLE( g_variables.m_edgebug_refine_steps, int ), 1, 12 );
+		/* one variant's lip refine off its b = 0 outcome; ar = every run auto releases ( PASS 0a ) */
+		auto lip_refine = [ & ]( const int v, const int con0, const float cz0, const bool ar ) {
+			const int steps = refine_steps;
 			constexpr float k_grid[] = { 2.f, -2.f, 6.f, -6.f, 12.f, -12.f };
-			fam_now = 5;
+			int& runs = ar ? arel_runs : refine_runs;
+			fam_now   = ar ? 8 : 5;
+			float val[ 7 ], cz[ 7 ];
+			int con[ 7 ], n = 0;
+			val[ n ] = 0.f;
+			con[ n ] = con0;
+			cz[ n++ ] = cz0;
+			for ( const float g : k_grid ) {
+				if ( m_plan_count || out_of_budget( ) || fabsf( g ) >= static_cast< float >( run_ticks ) )
+					break;
+				run_variant( v, -1, -1, g, -1, -1, false, ar );
+				runs++;
+				val[ n ] = g;
+				con[ n ] = contact_tick;
+				cz[ n++ ] = contact_z;
+			}
+			/* brackets = neighbours on the signed b line, the ones nearest b = 0 first */
+			int idx[ 7 ], order[ 6 ], no = 0;
+			for ( int j = 0; j < n; j++ )
+				idx[ j ] = j;
+			std::sort( idx, idx + n, [ & ]( const int a, const int b ) { return val[ a ] < val[ b ]; } );
+			for ( int j = 0; j + 1 < n; j++ )
+				order[ no++ ] = j;
+			std::sort( order, order + no, [ & ]( const int a, const int b ) {
+				return fabsf( val[ idx[ a ] ] + val[ idx[ a + 1 ] ] ) < fabsf( val[ idx[ b ] ] + val[ idx[ b + 1 ] ] );
+			} );
+			/* ONE lip per variant: the landing nearest b = 0 ( your path ). a run on any other floor = miss, so no
+			   bracket can lock onto a step the big pushes carried it to */
+			int near_land = -1;
+			for ( int j = 0; j < n; j++ )
+				if ( con[ j ] >= 0 && ( near_land < 0 || fabsf( val[ j ] ) < fabsf( val[ near_land ] ) ) )
+					near_land = j;
+			const float lip = near_land >= 0 ? cz[ near_land ] : 0.f;
+			const auto on_lip = [ & ]( const int j ) { return con[ j ] >= 0 && fabsf( cz[ j ] - lip ) < 1.f; };
+			for ( int q = 0; q < no && near_land >= 0 && m_plan_count == 0 && !out_of_budget( ); q++ ) {
+				const int ja = idx[ order[ q ] ], jb = idx[ order[ q ] + 1 ];
+				const bool la = on_lip( ja ), lb = on_lip( jb );
+				if ( la == lb )
+					continue;
+				float land = la ? val[ ja ] : val[ jb ], miss = la ? val[ jb ] : val[ ja ];
+				for ( int st = 0; st < steps && m_plan_count == 0 && !out_of_budget( ); st++ ) {
+					const float mid = 0.5f * ( land + miss );
+					run_variant( v, -1, -1, mid, -1, -1, false, ar );
+					runs++;
+					/* a lower floor counts as a miss: only the lip level is the edge being bracketed */
+					if ( contact_tick >= 0 && fabsf( contact_z - lip ) < 1.f )
+						land = mid;
+					else
+						miss = mid;
+				}
+			}
+		};
+		/* PASS 0a: AUTO RELEASE, past 64 tick only ( 12-04: eb_lab @128 same sims, enhanced to edge 9.0 -> 18.3 % / seed 2 8.8 -> 20.8,
+		   normal 6.0 -> 9.5; @64 normal LOST 4-5 pt ). even variants ( the duck bit is the rule's ), then the lip refine on zero move.
+		   the bug tick stands, so allow_stand; dont unduck holding duck forces the bit back on */
+		if ( eb_ipt( ) < 1.f / 64.f && allow_stand && !keep_duck && !enough( ) ) {
+			fam_now = 8;
+			int ar_con0   = -1;
+			float ar_cz0  = 0.f;
+			for ( int v = 0; v < search_count && v < 8 && !enough( ) && !out_of_budget( ); v += 2 ) {
+				if ( !base_ran[ v ] )
+					continue;
+				run_variant( v, -1, -1, 0.f, -1, -1, false, true );
+				arel_runs++;
+				if ( v == 0 ) {
+					ar_con0 = contact_tick;
+					ar_cz0  = contact_z;
+				}
+				if ( contact_tick > best_contact )
+					best_contact = contact_tick;
+			}
+			if ( autostrafe && near_geometry && base_ran[ 0 ] && m_plan_count == 0 && !out_of_budget( ) )
+				lip_refine( 0, ar_con0, ar_cz0, true );
+		}
+		if ( GET_VARIABLE( g_variables.m_edgebug_lip_refine, bool ) && autostrafe && near_geometry && m_plan_count == 0 )
 			for ( int v = 0; v < 2 && m_plan_count == 0 && !out_of_budget( ); v++ ) {
 				if ( !base_ran[ v ] || ( v == 0 && !allow_stand ) )
 					continue;
-				float val[ 7 ], cz[ 7 ];
-				int con[ 7 ], n = 0;
-				val[ n ] = 0.f;
-				con[ n ] = base_contact[ v ];
-				cz[ n++ ] = base_contact_z[ v ];
-				for ( const float g : k_grid ) {
-					if ( m_plan_count || out_of_budget( ) || fabsf( g ) >= static_cast< float >( run_ticks ) )
-						break;
-					run_variant( v, -1, -1, g );
-					refine_runs++;
-					val[ n ] = g;
-					con[ n ] = contact_tick;
-					cz[ n++ ] = contact_z;
-				}
-				/* brackets = neighbours on the signed b line, the ones nearest b = 0 first */
-				int idx[ 7 ], order[ 6 ], no = 0;
-				for ( int j = 0; j < n; j++ )
-					idx[ j ] = j;
-				std::sort( idx, idx + n, [ & ]( const int a, const int b ) { return val[ a ] < val[ b ]; } );
-				for ( int j = 0; j + 1 < n; j++ )
-					order[ no++ ] = j;
-				std::sort( order, order + no, [ & ]( const int a, const int b ) {
-					return fabsf( val[ idx[ a ] ] + val[ idx[ a + 1 ] ] ) < fabsf( val[ idx[ b ] ] + val[ idx[ b + 1 ] ] );
-				} );
-				/* ONE lip per variant: the landing nearest b = 0 ( your path ). a run on any other floor = miss, so no
-				   bracket can lock onto a step the big pushes carried it to */
-				int near_land = -1;
-				for ( int j = 0; j < n; j++ )
-					if ( con[ j ] >= 0 && ( near_land < 0 || fabsf( val[ j ] ) < fabsf( val[ near_land ] ) ) )
-						near_land = j;
-				const float lip = near_land >= 0 ? cz[ near_land ] : 0.f;
-				const auto on_lip = [ & ]( const int j ) { return con[ j ] >= 0 && fabsf( cz[ j ] - lip ) < 1.f; };
-				for ( int q = 0; q < no && near_land >= 0 && m_plan_count == 0 && !out_of_budget( ); q++ ) {
-					const int ja = idx[ order[ q ] ], jb = idx[ order[ q ] + 1 ];
-					const bool la = on_lip( ja ), lb = on_lip( jb );
-					if ( la == lb )
-						continue;
-					float land = la ? val[ ja ] : val[ jb ], miss = la ? val[ jb ] : val[ ja ];
-					for ( int st = 0; st < steps && m_plan_count == 0 && !out_of_budget( ); st++ ) {
-						const float mid = 0.5f * ( land + miss );
-						run_variant( v, -1, -1, mid );
-						refine_runs++;
-						/* a lower floor counts as a miss: only the lip level is the edge being bracketed */
-						if ( contact_tick >= 0 && fabsf( contact_z - lip ) < 1.f )
-							land = mid;
-						else
-							miss = mid;
-					}
-				}
+				lip_refine( v, base_contact[ v ], base_contact_z[ v ], false );
 			}
-		}
 		/* PASS 1: DUCK TIMING. the press tick decides the bug ( 9u press vs 6.25u fall step @128 ).
 		   only ticks around contact. EVEN variants only: the overlay makes an odd twin re-sim its even
 		   twin exactly ( needs m_strafe_side fixed per run ). ROUND ROBIN on the offset ( latest = nearest
@@ -1392,12 +1447,13 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 						run_at( v, k, -1, k, v );
 						sweep_runs++;
 					}
-					/* release at k ( -9u family ): ducked from 0, released at k, never re-pressed ( 0.4 s
-					   sv_timebetweenducks ). INTERLEAVED with presses or it never gets budget. release at 0
-					   = even base run, skipped. */
-					if ( allow_stand && !enough( ) && k >= 1 && !out_of_budget( ) ) {
+					/* release at k + 1 ( -9u family ): ducked from 0, released, never re-pressed ( 0.4 s
+					   sv_timebetweenducks ). INTERLEAVED with presses or it never gets budget. +1 ( 12-04 ): the centre is the
+					   standing landing tick, the ducked feet are 9 .. 11 over the lip there, so releasing AT it is the in-tick
+					   crossing. the window used to stop a tick short. eb_lab 1x: 64 53.2 -> 54.3 %, 128 9.0 -> 11.0 */
+					if ( allow_stand && !enough( ) && k + 1 < run_ticks && !out_of_budget( ) ) {
 						fam_now = 2;
-						run_at( v, 0, k, k, v + 1 );
+						run_at( v, 0, k + 1, k + 1, v + 1 );
 						release_runs++;
 					}
 				}
@@ -1537,14 +1593,15 @@ void n_edgebug::impl_t::EdgeBugPostPredict( c_user_cmd* cmd )
 		/* every search logs. win = slider window, run = trimmed window, reach = first hull contact, edge = lip
 		   found, base = distinct variants run, sw / rel = press / release runs, sims = spent / ceiling,
 		   us = spent / share, tick = tick the bug is due. rf / wd = refine / full-window runs, snp = runs resumed off a
-		   snapshot, fam = picked plan's family ( 0 base 1 press 2 release 3 bend 4 ebanat 5 refine 6 / 7 wide press / release ). */
-		botox_dbg_log( "EB: mode=%d win=%d run=%d reach=%d edge=%d vars=%d base=%d sw=%d rel=%d sims=%d/%d cut=%d us=%lld/%lld con=%d ipt=%.5f vz=%.2f found=%d var=%d at=%d tick=%d pth=%d/%d bd=%d bnd=%.2f ebv=%d rf=%d wd=%d snp=%d fam=%d st=%d srej=%d bst=%d\n",
+		   snapshot, fam = picked plan's family ( 0 base 1 press 2 release 3 bend 4 ebanat 5 refine 6 / 7 wide press / release 8 auto release ),
+		   arel = auto release runs ( > 64 tick only ). */
+		botox_dbg_log( "EB: mode=%d win=%d run=%d reach=%d edge=%d vars=%d base=%d sw=%d rel=%d sims=%d/%d cut=%d us=%lld/%lld con=%d ipt=%.5f vz=%.2f found=%d var=%d at=%d tick=%d pth=%d/%d bd=%d bnd=%.2f ebv=%d rf=%d wd=%d snp=%d fam=%d st=%d srej=%d bst=%d arel=%d\n",
 		               detection_mode, max_ticks, run_ticks, reach_tick, m_edge_target_valid ? 1 : 0,
 		               search_count, base_runs, sweep_runs, release_runs, total_predictions, MAX_PREDICTIONS, tail_cut_ticks,
-		               budget.used_us( ), static_cast< long long >( n_tick::interval( ) * 1000000.f * budget_share ),
-		               best_contact, n_tick::interval( ), m_backup_velocity.m_z, m_found ? 1 : 0, last_variant,
+		               budget.used_us( ), static_cast< long long >( eb_ipt( ) * 1000000.f * budget_share ),
+		               best_contact, eb_ipt( ), m_backup_velocity.m_z, m_found ? 1 : 0, last_variant,
 		               m_found ? m_prediction_ticks : -1, m_found ? m_found_tick : 0, m_plan_count, want_paths, bend_runs, last_bend, eb_runs, refine_runs, wide_runs, snap_runs, last_fam,
-		               ( allow_duck ? 1 : 0 ) | ( allow_stand ? 2 : 0 ), stance_rej, m_found ? last_bug_duck : -1 );
+		               ( allow_duck ? 1 : 0 ) | ( allow_stand ? 2 : 0 ), stance_rej, m_found ? last_bug_duck : -1, arel_runs );
 		if ( esurf )
 			botox_dbg_log( "EB: esurf plans=%d lifts=%d pick=%d\n", m_plan_count,
 			               static_cast< int >( std::count_if( m_plans, m_plans + m_plan_count, [ ]( const plan_t& p ) { return p.lift; } ) ),

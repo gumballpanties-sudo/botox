@@ -138,7 +138,8 @@ inline float get_half_gravity_per_tick( )
 	return -( sv_gravity * n_tick::interval( ) * 0.5f );
 }
 
-inline float eb_indicator_tick_scale( ) { return n_tick::scale( ); }
+/* indicator reads real prediction vz = engine ipt, never the 128 checkbox */
+inline float eb_indicator_tick_scale( ) { return n_tick::engine_scale( ); }
 
 inline bool is_pixelsurf_velocity( float z, float tolerance = 0.01f )
 {

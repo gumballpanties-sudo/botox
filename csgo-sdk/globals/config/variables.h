@@ -1283,6 +1283,7 @@ namespace n_variables
 		ADD_VARIABLE( int, m_pixel_surf_predict_ticks, 12 );
 		ADD_VARIABLE( bool, m_pixel_surf_stay, false );
 		ADD_VARIABLE( bool, m_pixel_surf_wall_strafe, true );
+		ADD_VARIABLE( key_bind_t, m_pixel_surf_steer_key, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( bool, m_pixel_surf_bounce, false );
 		ADD_VARIABLE( bool, m_tung_surf, false );
 		ADD_VARIABLE( key_bind_t, m_tung_surf_key, key_bind_t( 0, 1 ) );
@@ -1499,6 +1500,7 @@ namespace n_variables
 		ADD_VARIABLE_VECTOR( bool, 2, m_texture_bug_types, true );
 		ADD_VARIABLE( bool, m_texture_bug_auto_duck, true );
 		ADD_VARIABLE( bool, m_texture_bug_wallstrafe, false );
+		ADD_VARIABLE( key_bind_t, m_texture_bug_steer_key, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( int, m_texture_bug_sound, 0 );
 		ADD_VARIABLE( std::string, m_texture_bug_sound_custom, "" );
 		ADD_VARIABLE( float, m_texture_bug_sound_volume, 1.f );
@@ -2323,11 +2325,14 @@ namespace n_variables
 		ADD_VARIABLE( float, m_movement_rec_clip_max, 60.f );
 		ADD_VARIABLE( float, m_movement_rec_clip_stop_delay, 0.25f );
 		ADD_VARIABLE( bool, m_movement_rec_stop_on_move, false );
+		ADD_VARIABLE( bool, m_movement_rec_take_over_rec, false ); /* stopped playback goes on recording */
 		ADD_VARIABLE( bool, m_movement_rec_force_weapon, true );
 		ADD_VARIABLE( int, m_movement_rec_yaw, 0 );
 		ADD_VARIABLE( float, m_movement_rec_spin_speed, 360.f );
 		ADD_VARIABLE( float, m_movement_rec_smooth_start, 0.f );
 		ADD_VARIABLE( float, m_movement_rec_smooth_end, 0.f );
+		ADD_VARIABLE( key_bind_t, m_movement_rec_keyfakeview, key_bind_t( 0, 0 ) ); /* style 0 = always on */
+		ADD_VARIABLE( float, m_movement_rec_fake_blend, 0.25f );
 		ADD_VARIABLE( key_bind_t, m_movement_rec_keystartrecord, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( key_bind_t, m_movement_rec_keystoprecord, key_bind_t( 0, 1 ) );
 		ADD_VARIABLE( key_bind_t, m_movement_rec_keysaveroute, key_bind_t( 0, 1 ) );

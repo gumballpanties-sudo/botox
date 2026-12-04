@@ -1,5 +1,6 @@
 #include "movement.h"
 #include "movement_internal.h"
+#include "surf_steer.h"
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -3605,15 +3606,16 @@ void n_movement::impl_t::pixel_surf( float  )
 
 	c_vector kp_v{ };
 	int kp_z = -1, kp_gnd = 0;
-	const auto keeps_pin = [ & ]( ) {
+	const auto keeps_pin = [ & ]( int horizon = 2, const c_user_cmd* follow = nullptr ) {
 		g_prediction.restore_entity_to_predicted_frame( frame );
 		const int base = g_ctx.m_local->get_tick_base( );
 		bool ok        = true;
-		for ( int z = 0; z < 2 && ok; z++ ) {
+		for ( int z = 0; z < horizon && ok; z++ ) {
 			g_ctx.m_local->get_tick_base( ) = base + z;
-			g_prediction.begin( g_ctx.m_local, cmd );
+			c_user_cmd step = z && follow ? *follow : *cmd;
+			g_prediction.begin( g_ctx.m_local, &step );
 			g_prediction.end( g_ctx.m_local );
-			ok = !( g_ctx.m_local->get_flags( ) & 1 ) && pinned( g_ctx.m_local->get_velocity( ) );
+			ok = !( g_ctx.m_local->get_flags( ) & 1 ) && g_ctx.m_local->get_move_type( ) == move_type_walk && pinned( g_ctx.m_local->get_velocity( ) );
 			kp_v   = g_ctx.m_local->get_velocity( );
 			kp_z   = z;
 			kp_gnd = g_ctx.m_local->get_flags( ) & 1;
@@ -3633,6 +3635,42 @@ void n_movement::impl_t::pixel_surf( float  )
 		for ( int k = 0; k < cnt; k++ )
 			if ( ns[ k ].m_z == 0.f && ( pick < 0 || fr[ k ] < fr[ pick ] ) )
 				pick = k;
+		if ( g_input.check_input( &GET_VARIABLE( g_variables.m_pixel_surf_steer_key, key_bind_t ) ) && keys_free && pinned( g_prediction.backup_data.m_velocity ) &&
+		     ( latched || pick >= 0 ) ) {
+			const auto& vel = g_prediction.backup_data.m_velocity;
+			const float wish_yaw = ( m_user_forward_move_raw || m_user_side_move_raw )
+				? g_ctx.old_view_point.m_y + rad2deg( std::atan2f( -m_user_side_move_raw, m_user_forward_move_raw ) )
+				: rad2deg( std::atan2f( vel.m_y, vel.m_x ) );
+			const float wall_yaw = pick >= 0 ? rad2deg( std::atan2f( -ns[pick].m_y, -ns[pick].m_x ) ) : wish_yaw;
+			c_vector next_normal{};
+			float next_yaw = wall_yaw;
+			bool second_face = false;
+			for ( int k = 0; pick >= 0 && k < cnt; ++k ) {
+				if ( ns[k].m_z == 0.f && ns[k].m_x * ns[pick].m_x + ns[k].m_y * ns[pick].m_y < 0.98f ) {
+					next_normal = ns[k];
+					second_face = true;
+					break;
+				}
+			}
+			if ( second_face || ( ps_wall_ahead( 3, &next_normal ) && std::fabsf( next_normal.m_z ) < 0.05f ) )
+				next_yaw = rad2deg( std::atan2f( -next_normal.m_y, -next_normal.m_x ) );
+			const float fwd = cmd->m_forward_move, side = cmd->m_side_move;
+			const auto probe = [&]( float yaw, float follow_yaw ) {
+				if ( budget.expired( ) )
+					return surf_steer::lost;
+				surf_steer::set_heading( yaw, cmd->m_view_point.m_y, cmd->m_forward_move, cmd->m_side_move );
+				c_user_cmd follow = *cmd;
+				surf_steer::set_heading( follow_yaw, follow.m_view_point.m_y, follow.m_forward_move, follow.m_side_move );
+				return keeps_pin( 3, &follow ) ? surf_steer::progress( wish_yaw, kp_v.m_x, kp_v.m_y ) : surf_steer::lost;
+			};
+			float chosen = 0.f;
+			if ( surf_steer::find( wish_yaw, wall_yaw, probe, chosen, next_yaw ) ) {
+				surf_steer::set_heading( chosen, g_ctx.old_view_point.m_y, cmd->m_forward_move, cmd->m_side_move );
+				return 6;
+			}
+			cmd->m_forward_move = fwd;
+			cmd->m_side_move = side;
+		}
 		if ( pick < 0 )
 			return 0;
 		/* tick_count resets on map change: a stale stamp ahead of it is never recent */
@@ -3798,7 +3836,7 @@ void n_movement::impl_t::pixel_surf( float  )
 	const auto log_hold = [ & ]( const int by ) {
 		data.m_ps_hold |= by != 0 || latched;
 		if ( by != last_by )
-			botox_dbg_log( "PSU: hold by=%s fwd=%.0f side=%.0f vz=%.2f", by == 0 ? "none" : by == 1 ? "keys" : by == 2 ? "wish" : by == 3 ? "wall" : by == 4 ? "gain" : "bounce",
+			botox_dbg_log( "PSU: hold by=%s fwd=%.0f side=%.0f vz=%.2f", by == 0 ? "none" : by == 1 ? "keys" : by == 2 ? "wish" : by == 3 ? "wall" : by == 4 ? "gain" : by == 6 ? "steer" : "bounce",
 			               cmd->m_forward_move, cmd->m_side_move, g_prediction.backup_data.m_velocity.m_z );
 		last_by = by;
 	};

@@ -4,6 +4,8 @@
 #include "movement.h"
 #include "../prediction/prediction.h"
 #include "texturebug_common.h"
+#include "surf_steer.h"
+#include "surf_corner_cmd.h"
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -277,7 +279,7 @@ void n_texturebug::impl_t::preserve_move( c_user_cmd* cmd )
 {
 	if ( !cmd || !g_ctx.m_local || !g_ctx.m_local->is_alive( ) ||
 	     !GET_VARIABLE( g_variables.m_texture_bug, bool ) ||
-	     !GET_VARIABLE( g_variables.m_texture_bug_wallstrafe, bool ) ||
+	     m_owned_move.command_number != cmd->m_command_number ||
 	     !g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_key, key_bind_t ) ) )
 		return;
 	if ( g_movement_recorder.play_state( ) == 0 || g_movement.m_fireman_data.owns_cmd ||
@@ -482,13 +484,48 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 		cmd->m_buttons      = c.m_buttons;
 	};
 
+	const bool ps_steer = GET_VARIABLE( g_variables.m_pixel_surf, bool ) &&
+	                      g_input.check_input( &GET_VARIABLE( g_variables.m_pixel_surf_key, key_bind_t ) ) &&
+	                      g_input.check_input( &GET_VARIABLE( g_variables.m_pixel_surf_steer_key, key_bind_t ) );
+	const bool steer = ( ps_steer || ( tb_key && g_input.check_input( &GET_VARIABLE( g_variables.m_texture_bug_steer_key, key_bind_t ) ) ) ) &&
+	                   !pin_only && !g_air_stuck_axis && s_rode && s_pin_cmd == cmd->m_command_number - 1 && std::fabsf( vel.m_z - pin ) < 1e-3f;
+	if ( steer ) {
+		c_user_cmd corner = user;
+		const float crop = stance || ducked0 ? k_duck_crop : 1.f;
+		const float max_wish = std::min( k_wish_max * crop, g_prediction.m_real_max_speed > 0.f ? g_prediction.m_real_max_speed : local->get_max_speed( ) );
+		bool first_head = false;
+		const bool turned = surf_steer::corner_cmd( corner, org, vel, k_acc, max_wish, crop, corner.m_view_point.m_y, [&]( c_user_cmd c ) {
+			if ( sims_left( ) < 3 )
+				return false;
+			const end_t e = sim( c );
+			first_head = e.head;
+			return e.ride;
+		} );
+		tb_restore( frame );
+		if ( turned ) {
+			commit( corner );
+			m_owned_move.capture( *cmd );
+			m_hit = m_owns_cmd = true;
+			m_hs_hit = first_head;
+			s_ride_duck = stance;
+			s_ride_user = key_duck;
+			s_pin_cmd = cmd->m_command_number;
+			s_miss = 0;
+			++s_run;
+			act = 'C';
+			log( );
+			return;
+		}
+	}
 	/* nearest vertical face along 8 world yaws, within reach of the hull ( ladders never: a grab kills the pin ) */
 	const float reach = std::clamp( GET_VARIABLE( g_variables.m_texture_bug_reach, float ), 0.f, 48.f );
 	c_vector n{ };
+	c_vector next_normal{};
 	float yaw_in = 0.f;
 	{
 		c_trace_filter_tb_world_props filter( local );
 		float best = FLT_MAX;
+		float next_gap = FLT_MAX;
 		for ( int i = 0; i < 8; ++i ) {
 			const float a = deg2rad( static_cast< float >( i < 4 ? i * 90 : ( i - 4 ) * 90 + 45 ) );
 			trace_t tr{ };
@@ -502,8 +539,15 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 			                std::min( tn.m_x * mins.m_x, tn.m_x * maxs.m_x ) + std::min( tn.m_y * mins.m_y, tn.m_y * maxs.m_y ) +
 			                std::min( tn.m_z * mins.m_z, tn.m_z * maxs.m_z );
 			if ( g < best ) {
+				if ( n.m_x * tn.m_x + n.m_y * tn.m_y < 0.98f ) {
+					next_gap = best;
+					next_normal = n;
+				}
 				best    = g;
 				n       = tn;
+			} else if ( g < next_gap && n.m_x * tn.m_x + n.m_y * tn.m_y < 0.98f ) {
+				next_gap = g;
+				next_normal = tn;
 			}
 		}
 		if ( best == FLT_MAX ) {
@@ -562,7 +606,62 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	raw.m_view_point.m_y = m_input_yaw;
 	raw.m_forward_move = m_input_forward;
 	raw.m_side_move = m_input_side;
-	if ( wallstrafe_enabled && !g_air_align_owns && tb_move_leaves_wall( &raw, n, raw.m_forward_move, raw.m_side_move, vel, local->get_max_speed( ),
+	const float fwd_key = g_movement.m_user_forward_move_raw, side_key = g_movement.m_user_side_move_raw;
+	const float wish_yaw = ( fwd_key || side_key )
+		? g_ctx.old_view_point.m_y + rad2deg( std::atan2f( -side_key, fwd_key ) )
+		: rad2deg( std::atan2f( vel.m_y, vel.m_x ) );
+	if ( steer ) {
+		c_user_cmd trial = user;
+		const int horizon = surf_steer::look_ticks( xy0, k_acc * std::min( local->get_max_speed(), k_wish_max * ( stance || ducked0 ? k_duck_crop : 1.f ) ) );
+		const auto probe = [&]( float yaw, float follow_yaw ) {
+			// Reserve the catch ladder's budget when a turn fails.
+			if ( sims_left( ) < horizon + 8 )
+				return surf_steer::lost;
+			trial = user;
+			surf_steer::set_heading( yaw, trial.m_view_point.m_y, trial.m_forward_move, trial.m_side_move );
+			trial.m_buttons &= ~k_move_keys;
+			const end_t first = sim( trial );
+			if ( !first.ride )
+				return surf_steer::lost;
+			const int base = local->get_tick_base( );
+			for ( int i = 1; i < horizon; ++i ) {
+				c_user_cmd next = trial;
+				surf_steer::set_heading( follow_yaw, next.m_view_point.m_y, next.m_forward_move, next.m_side_move );
+				local->get_tick_base( ) = base + i;
+				pred_simulate( &next );
+				++sims;
+				const auto v = local->get_velocity( );
+				if ( local->get_flags( ) & fl_onground || local->get_move_type( ) != e_move_types::move_type_walk ||
+				     std::fabsf( v.m_z - pin ) >= 1e-3f || v.length_2d( ) < 1.f )
+					return surf_steer::lost;
+			}
+			const auto end_vel = local->get_velocity( );
+			return surf_steer::progress( wish_yaw, end_vel.m_x, end_vel.m_y );
+		};
+		float chosen = 0.f;
+		const float next_yaw = next_normal.length_2d( ) > 0.f ? rad2deg( std::atan2f( -next_normal.m_y, -next_normal.m_x ) ) : yaw_in;
+		const bool found = surf_steer::find( wish_yaw, yaw_in, probe, chosen, next_yaw );
+		tb_restore( frame );
+		if ( found ) {
+			trial = user;
+			surf_steer::set_heading( chosen, trial.m_view_point.m_y, trial.m_forward_move, trial.m_side_move );
+			trial.m_buttons &= ~k_move_keys;
+			const end_t first = sim( trial );
+			commit( trial );
+			m_owned_move.capture( *cmd );
+			m_hit = m_owns_cmd = true;
+			m_hs_hit = first.head;
+			s_ride_duck = stance;
+			s_ride_user = key_duck;
+			s_pin_cmd = cmd->m_command_number;
+			s_miss = 0;
+			++s_run;
+			act = 'T';
+			log( );
+			return;
+		}
+	}
+	if ( !steer && wallstrafe_enabled && !g_air_align_owns && tb_move_leaves_wall( &raw, n, raw.m_forward_move, raw.m_side_move, vel, local->get_max_speed( ),
 	                                                ( ducked0 || ( raw.m_buttons & in_duck ) ) ? k_duck_crop : 1.f ) ) {
 		drop( );
 		cmd->m_forward_move = raw.m_forward_move;
@@ -599,7 +698,7 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 
 	/* pin only: `in` is edge surf's guide press, not your keys. its press away is no let go ( a proven pin still takes the tick ) */
 	static int s_away = 0;
-	s_away            = !pin_only && tb_move_leaves_wall( &in, n, in.m_forward_move, in.m_side_move, vel, local->get_max_speed( ),
+	s_away            = !steer && !pin_only && tb_move_leaves_wall( &in, n, in.m_forward_move, in.m_side_move, vel, local->get_max_speed( ),
 	                                                      ( ducked0 || user_duck ) ? k_duck_crop : 1.f ) ? s_away + 1 : 0;
 	if ( s_away > ( s_run > 0 ? 1 : 0 ) ) {
 		drop( );
@@ -613,7 +712,8 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	const float nxy       = std::sqrt( n.m_x * n.m_x + n.m_y * n.m_y );
 	const c_vector tangent( -n.m_y / nxy, n.m_x / nxy, 0.f );
 	const float along = vel.m_x * tangent.m_x + vel.m_y * tangent.m_y;
-	const float direction = n_tb::wallstrafe::direction( along, along );
+	const float key_along = steer ? std::cosf( deg2rad( wish_yaw ) ) * tangent.m_x + std::sinf( deg2rad( wish_yaw ) ) * tangent.m_y : 0.f;
+	const float direction = n_tb::wallstrafe::direction( key_along * k_wish_max, along );
 	const auto press_from = [ & ]( const float v_old_n, const bool dk0, const float v_plane, const int duck, const float vz, bool keep_speed = true ) {
 		const float v_old = v_old_n / nxy;
 		const float v_t   = ( v_plane + ( vz + pin ) * n.m_z ) / nxy;
@@ -623,7 +723,7 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 		c_user_cmd c     = with_duck( in, duck );
 		c.m_forward_move = std::fabsf( w );
 		c.m_side_move    = 0.f;
-		if ( wallstrafe_enabled && rising && keep_speed ) {
+		if ( ( ( wallstrafe_enabled && rising ) || steer ) && keep_speed ) {
 			const float speed = std::min( std::fabsf( w ) * crop, std::max( 0.f, local->get_max_speed( ) ) );
 			const float sign = w < 0.f ? -1.f : 1.f;
 			const float delta = sign * std::min( k_acc * speed, std::max( 0.f, std::min( speed, 30.f ) - v_old * sign ) );
@@ -740,7 +840,7 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 				c_user_cmd candidate = press( ( dx + shift_comp ) / ipt, duck );
 				end_t e = sim( candidate );
 				bool plain_used = false;
-				if ( wallstrafe_enabled && rising && e.ok && !e.bounce && sims_left( ) > 0 ) {
+				if ( ( ( wallstrafe_enabled && rising ) || steer ) && e.ok && !e.bounce && !e.ride && sims_left( ) > 0 ) {
 					const c_user_cmd plain = press_from( v_old, ducked0, ( dx + shift_comp ) / ipt, duck, vel.m_z, false );
 					if ( plain.m_forward_move != candidate.m_forward_move || plain.m_side_move != candidate.m_side_move ) {
 						e = sim( plain );
@@ -854,6 +954,10 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 		}
 		if ( got ) {
 			commit( hit );
+			if ( steer ) {
+				m_owns_cmd = true;
+				m_owned_move.capture( *cmd );
+			}
 			s_miss = 0;
 			if ( rising ) {
 				m_hb_hit = true;
