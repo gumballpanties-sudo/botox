@@ -1429,7 +1429,9 @@ void n_menu::impl_t::tab_aimbot( )
 				ImGui::Checkbox( std::format( "override general##{}", config.m_name ).c_str( ), &GET_VARIABLE( config.m_override, bool ) );
 
 			ImGui::SliderFloat( std::format( "{} fov", config.m_name ).c_str( ), &GET_VARIABLE( config.m_fov, float ), 0.f, 180.f, "%.0f" );
-			ImGui::SliderFloat( std::format( "{} smoothness", config.m_name ).c_str( ), &GET_VARIABLE( config.m_smooth, float ), 1.f, 30.f, "%.0f" );
+			/* silent ignores smooth ( aimbot.cpp ), camlock turns silent off */
+			if ( !GET_VARIABLE( g_variables.m_aimbot_silent, bool ) || GET_VARIABLE( g_variables.m_aimbot_camlock, bool ) )
+				ImGui::SliderFloat( std::format( "{} smoothness", config.m_name ).c_str( ), &GET_VARIABLE( config.m_smooth, float ), 1.f, 30.f, "%.0f" );
 			ImGui::SliderFloat( std::format( "{} rcs", config.m_name ).c_str( ), &GET_VARIABLE( config.m_rcs, float ), 0.f, 100.f, "%.0f" );
 
 			const std::vector< const char* > hitbox_labels = { "head", "neck", "chest", "stomach", "pelvis", "arms", "legs" };

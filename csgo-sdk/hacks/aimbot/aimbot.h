@@ -82,9 +82,9 @@ namespace n_aimbot
 		int m_lock_index     = 0;
 		unsigned int m_lock_handle=0;
 
-		/* grimv5 lock: real_time lock first went unseen ( -1 = seen ), no new target before m_switch_block,
+		/* last aimed target ( no target switching = the only one scanned ). no new target before m_switch_block,
 		   a freed lock keeps its index till m_recent_until so a late player_death ( tap released ) still finds it */
-		float m_lock_missing = -1.f, m_switch_block = 0.f, m_recent_until = 0.f;
+		float m_switch_block = 0.f, m_recent_until = 0.f;
 		int m_recent_index = 0;
 		void release_lock( float now );
 

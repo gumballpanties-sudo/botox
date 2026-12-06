@@ -1073,6 +1073,7 @@ namespace n_variables
 		ADD_VARIABLE( float, m_depth_of_field_range, 300.f );
 		ADD_VARIABLE( float, m_depth_of_field_ramp, 600.f );
 		ADD_VARIABLE( float, m_depth_of_field_max_blur, 20.f );
+		ADD_VARIABLE( float, m_depth_of_field_aspect, 0.f );
 		ADD_VARIABLE( int, m_depth_of_field_style, 0 );
 		ADD_VARIABLE( int, m_depth_of_field_quality, 2 );
 		ADD_VARIABLE( bool, m_depth_of_field_smooth, true );

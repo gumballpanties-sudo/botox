@@ -243,6 +243,8 @@ static const char k_gather_body[] =
 	"float4 nb=float4(tex2Dlod(s1,float4(uv+float2(c6.z,0.0),0,0)).y,tex2Dlod(s1,float4(uv-float2(c6.z,0.0),0,0)).y,"
 	"tex2Dlod(s1,float4(uv+float2(0.0,c6.w),0,0)).y,tex2Dlod(s1,float4(uv-float2(0.0,c6.w),0,0)).y);"
 	"edge=saturate((1.0-dot(step(nb,c15.yyyy),0.25))*1.6);"
+	// moving gun px: gather owns its edge, world side holds the ghost; raw world here = 1 px gap ( mblur_gather_sim v25 )
+	"edge*=saturate(2.0-cen_len);"
 	"}"
 	"float4 tile_pair=tex2Dlod(s2,float4(uv+tile_offs(vpos),0,0));"
 	"float2 tile=(cen_gun>0.5)?tile_pair.zw:tile_pair.xy;"

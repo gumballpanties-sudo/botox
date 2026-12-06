@@ -69,7 +69,7 @@ static const char k_shader_body[] =
 	"float jit=frac(52.9829189*frac(dot(px,float2(0.06711056,0.00583715))))*6.2831853;\n"
 	// golden angle step as a rotation, not a sincos per tap
 	"float2 dir;sincos(1.19998162+jit,dir.y,dir.x);\n"
-	"float2 disc=radius*c1.zw;\n"
+	"float2 disc=radius*c1.zw*c5.zw;\n"
 	"float3 base=centre;\n"
 	"#if STYLE==2\n"
 	"base=unpack_hdr(base);\n"
@@ -171,7 +171,7 @@ static const char k_near_body[] =
 	"float2 px=uv/c1.zw;\n"
 	"float jit=frac(52.9829189*frac(dot(px,float2(0.06711056,0.00583715))))*6.2831853;\n"
 	"float2 dir;sincos(1.19998162+jit,dir.y,dir.x);\n"
-	"float2 disc=radius*c1.zw;\n"
+	"float2 disc=radius*c1.zw*c5.zw;\n"
 	"float3 base=mid.rgb;\n"
 	"#if STYLE==2\n"
 	"base=unpack_hdr(base);\n"
@@ -1098,7 +1098,12 @@ void n_depth_of_field::impl_t::execute( const frame_t frame )
 
 	device->SetPixelShaderConstantF( 0, block[ 0 ], 4 );
 
-	const float constant_5[ 4 ] = { near_shader ? 1.f : 0.f, debug_near ? 1.f : 0.f, 0.f, 0.f };
+	// aspect = bloom's rule: + wide ( y shrinks ), - tall ( x shrinks ), never grows an axis so tap spacing never opens gaps
+	const float aspect  = std::clamp( GET_VARIABLE( g_variables.m_depth_of_field_aspect, float ), -1.f, 1.f );
+	const float scale_x = 1.f - std::max( -aspect, 0.f );
+	const float scale_y = 1.f - std::max( aspect, 0.f );
+
+	const float constant_5[ 4 ] = { near_shader ? 1.f : 0.f, debug_near ? 1.f : 0.f, scale_x, scale_y };
 
 	device->SetPixelShaderConstantF( 5, constant_5, 1 );
 
@@ -1169,8 +1174,8 @@ void n_depth_of_field::impl_t::execute( const frame_t frame )
 		D3DVIEWPORT9 coc_viewport{ 0, 0, static_cast< DWORD >( this->m_coc_width ), static_cast< DWORD >( this->m_coc_height ), 0.f, 1.f };
 		D3DVIEWPORT9 coc_tmp_viewport{ 0, 0, static_cast< DWORD >( this->m_coc_width ), static_cast< DWORD >( this->m_height ), 0.f, 1.f };
 
-		const float coc_horizontal[ 4 ] = { 1.f, 0.f, 1.f, 0.f };
-		const float coc_vertical[ 4 ]   = { 0.f, 1.f, 0.f, 0.f };
+		const float coc_horizontal[ 4 ] = { scale_x, 0.f, 1.f, 0.f };
+		const float coc_vertical[ 4 ]   = { 0.f, scale_y, 0.f, 0.f };
 
 		// point, or the near mask lies on every bilinear-blended silhouette texel
 		device->SetSamplerState( 0, D3DSAMP_MINFILTER, D3DTEXF_POINT );
@@ -1231,8 +1236,8 @@ void n_depth_of_field::impl_t::execute( const frame_t frame )
 
 		const float smoothening = std::clamp( GET_VARIABLE( g_variables.m_depth_of_field_max_blur, float ) * 0.5f, 0.f, 4.f );
 
-		const float horizontal[ 4 ] = { 1.f, 0.f, bleed, smoothening };
-		const float vertical[ 4 ]   = { 0.f, 1.f, bleed, smoothening };
+		const float horizontal[ 4 ] = { scale_x, 0.f, bleed, smoothening };
+		const float vertical[ 4 ]   = { 0.f, scale_y, bleed, smoothening };
 
 		device->SetPixelShader( smooth );
 		device->SetTexture( 0, smooth_source );

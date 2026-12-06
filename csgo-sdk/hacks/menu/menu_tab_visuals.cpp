@@ -2057,6 +2057,9 @@ void n_menu::impl_t::tab_visuals( )
 						ImGui::SliderFloat( "max blur##depth of field", &GET_VARIABLE( g_variables.m_depth_of_field_max_blur, float ), 0.f,
 						                    60.f, "%.1f px", ImGuiSliderFlags_AlwaysClamp );
 
+						ImGui::SliderFloat( "aspect ratio##depth of field", &GET_VARIABLE( g_variables.m_depth_of_field_aspect, float ), -1.f, 1.f,
+						                    "%.2f", ImGuiSliderFlags_AlwaysClamp );
+
 						ImGui::SliderFloat( "highlights##depth of field",
 						                    &GET_VARIABLE( g_variables.m_depth_of_field_bokeh_boost, float ), 0.f, 16.f, "%.1f",
 						                    ImGuiSliderFlags_AlwaysClamp );
