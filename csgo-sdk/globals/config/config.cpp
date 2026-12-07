@@ -391,14 +391,18 @@ bool n_config::impl_t::load( std::string_view file_name, const bool visuals )
 	auto& ps_point_key = GET_VARIABLE( g_variables.m_pixel_surf_assist_point_key, key_bind_t );
 	const auto& bounce_point_key = GET_VARIABLE( g_variables.m_bounce_assist_point_key, key_bind_t );
 
-	if ( ps_point_key.m_key == 0 && bounce_point_key.m_key != 0 )
-		ps_point_key = bounce_point_key;
+	if ( ps_point_key.m_key == 0 && bounce_point_key.m_key != 0 ) {
+		ps_point_key.m_key = bounce_point_key.m_key;
+		ps_point_key.m_key_style = bounce_point_key.m_key_style;
+	}
 
 	auto& bounce_key = GET_VARIABLE( g_variables.m_bounce_assist_key, key_bind_t );
 	const auto& ps_assist_key = GET_VARIABLE( g_variables.m_pixel_surf_assist_key, key_bind_t );
 
-	if ( bounce_key.m_key == 0 && ps_assist_key.m_key != 0 )
-		bounce_key = ps_assist_key;
+	if ( bounce_key.m_key == 0 && ps_assist_key.m_key != 0 ) {
+		bounce_key.m_key = ps_assist_key.m_key;
+		bounce_key.m_key_style = ps_assist_key.m_key_style;
+	}
 
 	return true;
 }

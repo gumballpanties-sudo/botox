@@ -634,6 +634,7 @@ void __stdcall create_move( int sequence_number, float input_sample_frametime, b
 	if ( local && local->is_alive( ) && g_aimbot.shot_leaves( ) )
 		g_shot_chams.on_shot( cmd );
 
+	g_movement_recorder.finish_cmd( cmd );
 	verified_cmd->m_user_cmd = *cmd;
 	verified_cmd->m_hash_crc = cmd->get_check_sum( );
 }
