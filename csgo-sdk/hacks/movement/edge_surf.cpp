@@ -109,7 +109,9 @@ static struct {
 
 void edge_surf_final_stamp( c_user_cmd* cmd )
 {
-	constexpr int k_keys = in_forward | in_back | in_moveleft | in_moveright | in_duck;
+	/* in_speed = walk: CheckParameters scales maxspeed under 155 u/s ( cs_gamemovement.cpp ), the pin's wish cap. lua can set it after us
+	   ( pack finish_command guards it too ) */
+	constexpr int k_keys = in_forward | in_back | in_moveleft | in_moveright | in_duck | in_speed;
 	if ( !cmd || s_es_sent.cmd != cmd->m_command_number )
 		return;
 	const auto wish = []( const float fwd, const float side, const float yaw ) {
@@ -119,7 +121,11 @@ void edge_surf_final_stamp( c_user_cmd* cmd )
 	const auto [ wx0, wy0 ] = wish( s_es_sent.fwd, s_es_sent.side, s_es_sent.yaw );
 	const auto [ wx1, wy1 ] = wish( cmd->m_forward_move, cmd->m_side_move, cmd->m_view_point.m_y );
 	const bool keys         = ( cmd->m_buttons & k_keys ) != ( s_es_sent.buttons & k_keys );
-	if ( !keys && std::fabsf( wx1 - wx0 ) + std::fabsf( wy1 - wy0 ) < 1e-4f )
+	/* same view = the simmed bits or the stamp: a pin's press is bisected to ~1e-4 wish ( find_pin: closing to u * 4e-3 / dt ), the old 1e-4 band
+	   let a later rewrite under it through ( pack finish_command: exact ). a view changed after us rotated the move: that rotation's rounding stays */
+	const bool same_view = cmd->m_view_point.m_y == s_es_sent.yaw;
+	if ( !keys && ( same_view ? cmd->m_forward_move == s_es_sent.fwd && cmd->m_side_move == s_es_sent.side
+	                          : std::fabsf( wx1 - wx0 ) + std::fabsf( wy1 - wy0 ) < 1e-4f ) )
 		return;
 	if ( GET_VARIABLE( g_variables.m_debug_log, bool ) )
 		botox_dbg_log( "ESURF: stomp cmd=%d wish %.5f,%.5f -> %.5f,%.5f keys %x -> %x yaw %.3f -> %.3f", cmd->m_command_number, wx0, wy0, wx1, wy1,

@@ -742,12 +742,18 @@ namespace n_es
 	inline int g_lumia            = 1;
 	inline int k_lumia_ticks      = 6;
 	inline int k_lumia_sims       = 120;
+	/* seat = face_ulp: the pack's exact closest outside seat ( texturebug_alignment.h outside( ) ) only moves diagonal endpoints, lab 12-07 diagonal
+	   108 rows stand -5 duck +4 = float draws, no gain */
 	template < class W >
 	bool lumia_rescue( W& w, const edge_t& f, const st_t& s, const bool try_duck, const mv_t* user, mv_t& first, int& step_out )
 	{
 		static constexpr float ends[] = { 0.f, -1.f, 2.f, -8.f, -32.f, 32.f };
 		const int sims0               = w.used( );
 		const auto room               = [ & ] { return w.sims_left( ) > 0 && w.used( ) - sims0 < k_lumia_sims; };
+		/* pack report ( texturebug_edgesurf_report.h ): why the profiles missed, the closest END to a pin */
+		int n_gnd = 0, n_under = 0, n_fly = 0;
+		float best_err = FLT_MAX, best_dz = 0.f;
+		int best_p = -1, best_step = -1;
 		for ( int p = 0; p < 10 && room( ); ++p )
 			for ( int st = 0; st < ( try_duck ? 2 : 1 ) && room( ); ++st ) {
 				w.reset( );
@@ -798,10 +804,29 @@ namespace n_es
 						step_out = step;
 						return true;
 					}
-					if ( !q.walk || q.ground || q.o.z + w.hull( q.duck ).mins.z < f.top - 0.125f )
+					++n_fly;
+					if ( q.walk && !q.ground && fabsf( q.v.z - w.pin ) < best_err ) {
+						best_err  = fabsf( q.v.z - w.pin );
+						best_dz   = q.o.z - ( f.top + k_eps );
+						best_p    = p;
+						best_step = step;
+					}
+					if ( !q.walk || q.ground ) {
+						++n_gnd;
 						break;
+					}
+					if ( q.o.z + w.hull( q.duck ).mins.z < f.top - 0.125f ) {
+						++n_under;
+						break;
+					}
 				}
 			}
+		if ( w.debug && n_fly ) {
+			char buf[ 192 ];
+			snprintf( buf, sizeof( buf ), "ESURF: z miss top=%.4f n=%.4f %.4f d=%.4f sims=%d ground=%d under=%d pin_err=%.4f dz=%.4f prof=%d step=%d", f.top, f.n.x, f.n.y, f.d,
+			          w.used( ) - sims0, n_gnd, n_under, best_err < FLT_MAX ? best_err : -1.f, best_dz, best_p, best_step );
+			w.note( 'z', buf );
+		}
 		return false;
 	}
 
@@ -1177,7 +1202,9 @@ namespace n_es
 			ok[ i ] = true;
 		}
 		/* owned / flyable, then the ledge you land on unless braked ( beside closing ), then the least speed lost: within 2 u/s of the class's
-		   least = a tie ( one band, no chain ), then the nearest. a top you are over ( you land on it first ) and a ride stay in the band: k decides */
+		   least = a tie ( one band, no chain ), then the nearest. a top you are over ( you land on it first ) and a ride stay in the band: k decides.
+		   nearest = the plane closest either side: over a slab its two faces share the crossing, gap -8 is the one you run out over, gap -88 the far
+		   side ( lab over the top 30 u/s out: the far face won the tie, no plan there, every ledge handed off ) */
 		/* avoid speed loss ( user 11-28: a perpendicular ledge right under you stopped all your speed ): heading > 60 deg off the face line = the pin
 		   kills over half your speed, out unless already ours / riding or your keys push at that face ( >= 1/4 of your wish toward it ) */
 		if ( in.avoid_loss && vxy > 50.f ) {
@@ -1208,7 +1235,7 @@ namespace n_es
 			best = -1;
 			for ( int i = 0; i < nc; ++i )
 				if ( cls( i ) && ( ev[ i ].loss <= lmin + 2.f || ev[ i ].riding || ev[ i ].g <= 0.f ) &&
-				     ( best < 0 || ev[ i ].k < ev[ best ].k || ( ev[ i ].k == ev[ best ].k && ev[ i ].g < ev[ best ].g ) ) )
+				     ( best < 0 || ev[ i ].k < ev[ best ].k || ( ev[ i ].k == ev[ best ].k && fabsf( ev[ i ].g ) < fabsf( ev[ best ].g ) ) ) )
 					best = i;
 		}
 		/* a pinned START on no ledge top here = another trick's ride ( texture bug / pixel surf ): never ours */
@@ -1284,7 +1311,8 @@ namespace n_es
 			log( act );
 			return r;
 		};
-		/* act Z: lumia's profiles on this ledge, its crossing inside their horizon ( never a ride, an eb's takeover / guide, a ledge gone there ) */
+		/* act Z: lumia's profiles on this ledge, its crossing inside their horizon ( never a ride, an eb's takeover / guide, a ledge gone there ).
+		   the pack flies every edge it found: Z on the other live ledges too = lab 0 rows changed once the pick takes the nearest plane ( 12-07 ) */
 		int z_step = -1, z_st = -1;
 		mv_t z_mv;
 		const auto try_z = [ & ]( ) {
