@@ -701,6 +701,8 @@ static unsigned long __stdcall on_attach( void* instance )
 	return 0;
 }
 
+const char* menu_build_date( );
+
 int __stdcall DllMain( void* instance, unsigned long reason_for_call, void* reserved )
 {
 	switch ( reason_for_call ) {
@@ -711,6 +713,8 @@ int __stdcall DllMain( void* instance, unsigned long reason_for_call, void* rese
 		return TRUE;
 #else
 		LI_FN( DisableThreadLibraryCalls )( reinterpret_cast< HMODULE >( instance ) );
+
+		menu_build_date( ); // read PE stamp before manual map wipes headers
 
 		crash_witness_install( instance );
 

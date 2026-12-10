@@ -22,22 +22,21 @@
 #include <string>
 #include <vector>
 
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+/* manual map: not in PEB + loader wipes headers after DllMain, so DllMain primes this via menu_build_date */
 static const std::string& build_date_text( )
 {
 	static const std::string text = [ ]( ) -> std::string {
 		static constexpr const char* months[ ] = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" };
 
-		HMODULE module = nullptr;
-		if ( GetModuleHandleExA( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-		                         reinterpret_cast< LPCSTR >( &build_date_text ), &module ) ) {
-			const auto dos = reinterpret_cast< const IMAGE_DOS_HEADER* >( module );
-			if ( dos->e_magic == IMAGE_DOS_SIGNATURE ) {
-				const auto nt = reinterpret_cast< const IMAGE_NT_HEADERS* >( reinterpret_cast< const std::uint8_t* >( module ) + dos->e_lfanew );
-				std::tm local           = { };
-				const std::time_t stamp = nt->FileHeader.TimeDateStamp;
-				if ( nt->Signature == IMAGE_NT_SIGNATURE && localtime_s( &local, &stamp ) == 0 )
-					return std::format( "{} {} {}", local.tm_mday, months[ local.tm_mon ], local.tm_year + 1900 );
-			}
+		const auto dos = &__ImageBase;
+		if ( dos->e_magic == IMAGE_DOS_SIGNATURE ) {
+			const auto nt = reinterpret_cast< const IMAGE_NT_HEADERS* >( reinterpret_cast< const std::uint8_t* >( dos ) + dos->e_lfanew );
+			std::tm local           = { };
+			const std::time_t stamp = nt->FileHeader.TimeDateStamp;
+			if ( nt->Signature == IMAGE_NT_SIGNATURE && localtime_s( &local, &stamp ) == 0 )
+				return std::format( "{} {} {}", local.tm_mday, months[ local.tm_mon ], local.tm_year + 1900 );
 		}
 
 		const std::string date = __DATE__;
