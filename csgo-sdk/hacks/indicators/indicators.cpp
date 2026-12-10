@@ -29,6 +29,7 @@ extern bool HITGODA3;
 extern bool g_edge_surf_active;
 extern int g_edge_surf_eb_due;
 extern bool g_air_align_owns;
+extern int g_ls_fired;
 
 extern void botox_dbg_log( const char* fmt, ... );
 
@@ -1226,9 +1227,10 @@ static int part_fired( const int id )
 	case label_air:  return trick( e_points_trick::air_stuck );
 	case label_wc:   return trick( e_points_trick::wall_climb );
 	case label_fr:   return trick( e_points_trick::fireman );
-	case label_es:   return g_es_fired;
-	case label_ec:   return g_ec_fired;
-	default:         return -1;
+	case label_es:    return g_es_fired;
+	case label_ec:    return g_ec_fired;
+	case label_lsurf: return g_ls_fired;
+	default:          return -1;
 	}
 }
 static int s_part_fired[ label_max ]{ };
@@ -2268,6 +2270,14 @@ void n_indicators::impl_t::keybind_indicators( )
 	if ( GET_VARIABLE( g_variables.m_edge_surf, bool ) && key_indicators.size( ) > e_keybind_indicators::key_esurf &&
 	     key_indicators[ e_keybind_indicators::key_esurf ] )
 		add_hit( label_esurf, trick_states.m_texture_bug_now || g_edge_surf_active, g_input.check_input( &GET_VARIABLE( g_variables.m_edge_surf_key, key_bind_t ) ) );
+
+	if ( GET_VARIABLE( g_variables.m_les_surf, bool ) && key_indicators.size( ) > e_keybind_indicators::key_lsurf &&
+	     key_indicators[ e_keybind_indicators::key_lsurf ] ) {
+		extern bool g_les_surf_owns;
+		extern bool g_les_surf_pinned;
+		add_hit( label_lsurf, g_les_surf_owns, g_input.check_input( &GET_VARIABLE( g_variables.m_les_surf_key, key_bind_t ) ),
+		         !g_les_surf_pinned );
+	}
 
 	if ( GET_VARIABLE( g_variables.m_edgebug_edge_skip, bool ) && key_indicators.size( ) > e_keybind_indicators::key_es &&
 	     key_indicators[ e_keybind_indicators::key_es ] )

@@ -22,6 +22,7 @@ extern bool botox_is_ladder_trace( const trace_t& tr );
 extern bool g_edge_surf_active;
 extern bool g_air_stuck_owns_cmd;
 extern bool g_air_align_owns;
+extern bool g_les_surf_owns;
 
 float es_ulp( const float a )
 {
@@ -400,7 +401,7 @@ bool edge_surf_online( c_user_cmd* cmd, bool& pinned, bool& held )
 		s_eb_cmd = cmd->m_command_number;
 		return off( "eb" );
 	}
-	if ( g_air_stuck_owns_cmd )
+	if ( g_air_stuck_owns_cmd || g_les_surf_owns )
 		return off( "as" );
 
 	static auto sv_airaccelerate = g_interfaces.m_convar->find_var( "sv_airaccelerate" );
