@@ -948,6 +948,7 @@ namespace n_movement
 		void apply_nulls( );
 		void half_sideways( );
 		void tung_surf( c_user_cmd* cmd );
+		void les_surf( c_user_cmd* cmd );
 
 	private:
 		void run_detections( );

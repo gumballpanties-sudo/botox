@@ -75,6 +75,8 @@ extern bool g_air_align_owns;
 extern bool g_air_align_aa_off;
 extern bool g_air_align_ledge;
 extern bool g_air_align_tb;
+extern bool g_les_surf_owns;
+extern bool g_les_surf_pinned;
 
 c_angle g_air_stuck_authored_view{ };
 bool g_air_stuck_authored_view_valid = false;
@@ -449,7 +451,9 @@ void n_movement::impl_t::on_create_move_pre( )
 			/* after the duck pins ( its press crop reads the sent duck ), before auto align ( owns the last ulps at the wall ) */
 			this->air_align( g_ctx.m_cmd );
 			gnd_wish_check( "air_align" );
-			if ( GET_VARIABLE( g_variables.m_auto_align, bool ) && !( g_prediction.backup_data.m_flags & 1 ) &&
+			this->les_surf( g_ctx.m_cmd );
+			gnd_wish_check( "les_surf" );
+			if ( GET_VARIABLE( g_variables.m_auto_align, bool ) && !g_les_surf_owns && !( g_prediction.backup_data.m_flags & 1 ) &&
 			     !( g_ctx.m_local->get_flags( ) & e_flags::fl_onground ) ) {
 				static long long aa_total = 0ll, aa_calls = 0ll, aa_worst = 0ll, aa_sim_total = 0ll, aa_sim_worst = 0ll;
 				static unsigned long long aa_next_report = 0ull;
@@ -743,6 +747,7 @@ static void ps_line_project( const std::vector< c_vector >& pts, std::vector< st
 
 bool can = false;
 extern void edge_surf_render( );
+extern void les_surf_render( );
 void n_movement::impl_t::on_paint_traverse( )
 {
 	can = true;
@@ -758,6 +763,7 @@ void n_movement::impl_t::on_paint_traverse( )
 	this->auto_bounce_render( );
 	g_wall_climb.render( );
 	edge_surf_render( );
+	les_surf_render( );
 
 	if ( GET_VARIABLE( g_variables.m_pixel_surf_line_render, bool ) && !m_pixelsurf_data.m_trajectory_segments.empty( ) ) {
 		const bool is_pixelsurf_active = m_pixelsurf_data.m_predicted_succesful || m_pixelsurf_data.m_pin_detected;
@@ -2429,7 +2435,7 @@ void n_movement::impl_t::auto_crouch( c_user_cmd* cmd )
 	const bool jb_active   = GET_VARIABLE( g_variables.m_jump_bug, bool ) && g_input.check_input( &GET_VARIABLE( g_variables.m_jump_bug_key, key_bind_t ) );
 	const bool eb_live     = g_edgebug.m_style_now == 1 ? g_edgebug.donor_live( ) : g_edgebug.m_found;
 	if ( !cmd || !g_ctx.m_local || !g_ctx.m_local->is_alive( ) || !GET_VARIABLE( g_variables.m_auto_crouch, bool ) ||
-	     !g_input.check_input( &GET_VARIABLE( g_variables.m_auto_crouch_key, key_bind_t ) ) || jb_active || g_air_stuck_owns_cmd || eb_live ||
+	     !g_input.check_input( &GET_VARIABLE( g_variables.m_auto_crouch_key, key_bind_t ) ) || jb_active || g_air_stuck_owns_cmd || g_les_surf_owns || eb_live ||
 	     m_pixelsurf_data.m_in_pixel_surf || ( g_ctx.m_local->get_flags( ) & e_flags::fl_onground ) || mt == move_type_ladder ||
 	     mt == move_type_noclip || mt == move_type_fly || mt == move_type_observer ) {
 		d = { };
@@ -3226,7 +3232,7 @@ void n_movement::impl_t::auto_strafe_mouse( float* x, float* y )
 
 void n_movement::impl_t::AutoStrafe( c_user_cmd* cmd )
 {
-	if ( !auto_strafe_live( ) || g_air_align_owns ) {
+	if ( !auto_strafe_live( ) || g_air_align_owns || g_les_surf_owns ) {
 		s_as_mouse_x = s_as_mouse_y = 0.f;
 		return;
 	}
@@ -3368,7 +3374,7 @@ void n_movement::impl_t::strafe_optimizer( c_user_cmd* cmd )
 	if ( GET_VARIABLE( g_variables.m_auto_strafe, bool ) &&
 	     g_input.check_input( &GET_VARIABLE( g_variables.m_auto_strafe_key, key_bind_t ) ) )
 		return;
-	if ( g_air_stuck_owns_cmd || g_air_align_owns || starts_on_surf_pin( ) )
+	if ( g_air_stuck_owns_cmd || g_air_align_owns || g_les_surf_owns || starts_on_surf_pin( ) )
 		return;
 
 	const int move_type = g_ctx.m_local->get_move_type( );
@@ -3533,9 +3539,9 @@ void n_movement::impl_t::pixel_surf( float  )
 	const bool latched     = data.should_pixel_surf || data.should_unduck;
 	const bool as_owns     = g_air_stuck_holding || g_air_stuck_owns_cmd;
 	const bool tb_owns     = g_texturebug.m_hit || ( g_texturebug.m_acted && !g_texturebug.m_assist );
-	if ( as_owns || tb_owns || g_wall_climb.active( g_ctx.m_cmd ) || g_wall_climb.caught( g_ctx.m_cmd ) ) {
+	if ( as_owns || tb_owns || g_les_surf_owns || g_wall_climb.active( g_ctx.m_cmd ) || g_wall_climb.caught( g_ctx.m_cmd ) ) {
 		if ( latched )
-			botox_dbg_log( "PSU: yield by=%s", as_owns ? "as" : tb_owns ? "tb" : "wc" );
+			botox_dbg_log( "PSU: yield by=%s", as_owns ? "as" : tb_owns ? "tb" : g_les_surf_owns ? "ls" : "wc" );
 		data.should_pixel_surf = data.should_unduck = s_ps_keep_duck = false;
 		return;
 	}

@@ -126,6 +126,7 @@ enum e_keybind_indicators {
 	key_ec,
 	key_aal,
 	key_bs,
+	key_lsurf,
 	key_max
 };
 
@@ -161,6 +162,7 @@ enum e_keybind_labels {
 	label_ec,
 	label_aal,
 	label_bs,
+	label_lsurf,
 	label_max
 };
 
@@ -173,7 +175,7 @@ inline constexpr const char* k_keybind_labels[ label_max ][ 2 ] = {
 	{ "freelook climb", "lfc" }, { "fast ladder", "fl" },     { "one hop", "oh" },        { "auto crouch", "ac" },
 	{ "auto bounce", "ab" },   { "tung surf", "tung" },       { "edge skip", "es" },      { "half sideways", "hsw" },
 	{ "zeus bug", "zb" },      { "air freeze", "az" },        { "edge surf", "esurf" },   { "pj assist", "pjast" },
-	{ "edge catch", "ec" },    { "air align", "ag" },         { "backstab", "bs" },
+	{ "edge catch", "ec" },    { "air align", "ag" },         { "backstab", "bs" },     { "les surf", "lsurf" },
 };
 
 enum e_indicator_style {
@@ -1519,6 +1521,12 @@ namespace n_variables
 		ADD_VARIABLE( int, m_edge_surf_sound, 0 );
 		ADD_VARIABLE( std::string, m_edge_surf_sound_custom, "" );
 		ADD_VARIABLE( float, m_edge_surf_sound_volume, 1.f );
+		ADD_VARIABLE( bool, m_les_surf, false );
+		ADD_VARIABLE( key_bind_t, m_les_surf_key, key_bind_t( 0, 1 ) );
+		ADD_VARIABLE( bool, m_les_surf_auto_crouch, true );
+		ADD_VARIABLE( float, m_les_surf_range, 160.f );
+		ADD_VARIABLE( bool, m_les_surf_visualize, false );
+		ADD_VARIABLE( c_color, m_les_surf_visualize_color, c_color( 140, 220, 255, 255 ) );
 		ADD_VARIABLE( bool, m_fix_air_stucks, false );
 
 		ADD_VARIABLE( bool, m_ladder_bug, false );
