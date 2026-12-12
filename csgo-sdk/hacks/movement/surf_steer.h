@@ -25,11 +25,27 @@ namespace surf_steer {
 		side = r == 0.f || std::fabs( r ) == 180.f ? 0.f : -450.f * std::sin( a );
 	}
 
+	// Keys straight off the face ( still held from before a corner ) carry no side: keep going.
+	inline float steer_yaw( float wish_yaw, float wall_yaw, float vel_yaw )
+	{
+		return std::fabs( std::remainder( wish_yaw - wall_yaw, 360.f ) ) > 135.f ? vel_yaw : wish_yaw;
+	}
+
+	inline bool into_face( float yaw, float wall_yaw )
+	{
+		return std::fabs( std::remainder( yaw - wall_yaw, 360.f ) ) < 75.f;
+	}
+
 	// Try the requested heading first. A turn gets at least three pinned ticks
 	// before it can replace the current command.
 	template <typename Probe>
-	bool find( float wish_yaw, float wall_yaw, Probe probe, float& chosen, float next_wall_yaw )
+	bool find( float wish_yaw, float wall_yaw, Probe probe, float& chosen, float next_wall_yaw, float gain_yaw = std::numeric_limits<float>::max() )
 	{
+		// keys into the face: best strafe along it, else the ride stays at 30 u/s
+		if ( gain_yaw != std::numeric_limits<float>::max() && probe( gain_yaw, gain_yaw ) > lost ) {
+			chosen = gain_yaw;
+			return true;
+		}
 		const float side = std::remainder( wish_yaw - wall_yaw, 360.f ) < 0.f ? -1.f : 1.f;
 		const float next_side = std::remainder( wish_yaw - next_wall_yaw, 360.f ) < 0.f ? -1.f : 1.f;
 		const float headings[] = { wish_yaw, next_wall_yaw + next_side * 90.f, next_wall_yaw + next_side * 89.99f,

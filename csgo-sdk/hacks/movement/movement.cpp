@@ -3478,8 +3478,10 @@ static int ps_wall_touches( c_vector ( &normals )[ 4 ], float ( &fracs )[ 4 ], c
 		ray_t ray( from, c_vector( from.m_x + dx[ k ], from.m_y + dy[ k ], from.m_z ), col->get_obb_mins( ), col->get_obb_maxs( ) );
 		g_interfaces.m_engine_trace->trace_ray( ray, mask_playersolid, &fil, &tr );
 		const float nz = tr.m_plane.m_normal.m_z;
-		if ( tr.did_hit( ) && !tr.m_start_solid && ( nz == 0.f || ( steep && std::fabsf( nz ) < 0.7f ) ) && tr.m_fraction < 1.f ) {
+		if ( tr.did_hit( ) && !tr.m_start_solid && std::fabsf( nz ) < ( steep ? 0.7f : 1e-3f ) /* prop walls: a hair off 0 */ && tr.m_fraction < 1.f ) {
 			normals[ cnt ] = tr.m_plane.m_normal;
+			if ( std::fabsf( nz ) < 1e-3f )
+				normals[ cnt ].m_z = 0.f;
 			fracs[ cnt++ ] = tr.m_fraction;
 		}
 	}
@@ -3640,10 +3642,11 @@ void n_movement::impl_t::pixel_surf( float  )
 				pick = k;
 		const float brake_accel = steer_active ? g_convars.float_or( HASH_BT( "sv_airaccelerate" ), 12.f ) * n_tick::engine_interval() * g_ctx.m_local->get_surface_friction() : 0.f;
 		const float brake_wish = steer_active ? air_wish_speed( cmd ) : 0.f;
-		if ( steer_active && keys_free && pinned( g_prediction.backup_data.m_velocity ) ) {
+		/* slide null = corner, else a sized press along that yaw */
+		const auto corner = [ & ]( const float* slide, const bool gain ) {
 			const float crop = ( cmd->m_buttons & in_duck || g_ctx.m_local->get_flags() & fl_ducking ) ? .34f : 1.f;
 			const int base = g_ctx.m_local->get_tick_base();
-			const bool turned = surf_steer::corner_cmd( *cmd, g_prediction.backup_data.m_origin, g_prediction.backup_data.m_velocity,
+			const bool done = surf_steer::corner_cmd( *cmd, g_prediction.backup_data.m_origin, g_prediction.backup_data.m_velocity,
 				brake_accel, brake_wish, crop, g_ctx.old_view_point.m_y, [&]( c_user_cmd trial ) {
 					if ( budget.expired() )
 						return false;
@@ -3652,18 +3655,21 @@ void n_movement::impl_t::pixel_surf( float  )
 					g_prediction.begin( g_ctx.m_local, &trial );
 					g_prediction.end( g_ctx.m_local );
 					return !( g_ctx.m_local->get_flags() & fl_onground ) && g_ctx.m_local->get_move_type() == move_type_walk && pinned( g_ctx.m_local->get_velocity() );
-				} );
+				}, slide, gain );
 			g_prediction.restore_entity_to_predicted_frame( frame );
-			if ( turned )
-				return 6;
-		}
+			return done;
+		};
+		if ( steer_active && keys_free && pinned( g_prediction.backup_data.m_velocity ) && corner( nullptr, false ) )
+			return 7;
 		if ( steer_active && keys_free && pinned( g_prediction.backup_data.m_velocity ) &&
 		     ( latched || pick >= 0 ) ) {
 			const auto& vel = g_prediction.backup_data.m_velocity;
-			const float wish_yaw = ( m_user_forward_move_raw || m_user_side_move_raw )
+			const float vel_yaw = rad2deg( std::atan2f( vel.m_y, vel.m_x ) );
+			const float key_yaw = ( m_user_forward_move_raw || m_user_side_move_raw )
 				? g_ctx.old_view_point.m_y + rad2deg( std::atan2f( -m_user_side_move_raw, m_user_forward_move_raw ) )
-				: rad2deg( std::atan2f( vel.m_y, vel.m_x ) );
-			const float wall_yaw = pick >= 0 ? rad2deg( std::atan2f( -ns[pick].m_y, -ns[pick].m_x ) ) : wish_yaw;
+				: vel_yaw;
+			const float wall_yaw = pick >= 0 ? rad2deg( std::atan2f( -ns[pick].m_y, -ns[pick].m_x ) ) : key_yaw;
+			const float wish_yaw = surf_steer::steer_yaw( key_yaw, wall_yaw, vel_yaw );
 			c_vector next_normal{};
 			float next_yaw = wall_yaw;
 			bool second_face = false;
@@ -3685,13 +3691,21 @@ void n_movement::impl_t::pixel_surf( float  )
 				surf_steer::set_heading( follow_yaw, follow.m_view_point.m_y, follow.m_forward_move, follow.m_side_move );
 				return keeps_pin( surf_steer::look_ticks( vel.length_2d(), brake_accel * brake_wish ), &follow ) ? surf_steer::progress( wish_yaw, kp_v.m_x, kp_v.m_y ) : surf_steer::lost;
 			};
-			float chosen = 0.f;
-			if ( surf_steer::find( wish_yaw, wall_yaw, probe, chosen, next_yaw ) ) {
+			float chosen = 0.f, gain_yaw = FLT_MAX;
+			if ( pick >= 0 && GET_VARIABLE( g_variables.m_pixel_surf_wall_strafe, bool ) && ( m_user_forward_move_raw || m_user_side_move_raw ) &&
+			     surf_steer::into_face( key_yaw, wall_yaw ) ) {
+				const c_vector dir( std::cosf( deg2rad( key_yaw ) ), std::sinf( deg2rad( key_yaw ) ), 0.f );
+				gain_yaw = tb_wallstrafe_yaw( ns[pick], vel, g_convars.float_or( HASH_BT( "sv_air_max_wishspeed" ), 30.f ), &dir, brake_accel * brake_wish );
+			}
+			if ( surf_steer::find( wish_yaw, wall_yaw, probe, chosen, next_yaw, gain_yaw ) ) {
 				surf_steer::set_heading( chosen, g_ctx.old_view_point.m_y, cmd->m_forward_move, cmd->m_side_move );
 				return 6;
 			}
 			cmd->m_forward_move = fwd;
 			cmd->m_side_move = side;
+			/* feet under 1/32 over the lip: a 450 press lets the wall win the clip and drops the pin */
+			if ( corner( &wish_yaw, ( m_user_forward_move_raw || m_user_side_move_raw ) && std::fabsf( std::remainderf( wish_yaw - wall_yaw, 360.f ) ) > 14.f ) )
+				return 8;
 		}
 		if ( pick < 0 )
 			return 0;
@@ -3858,7 +3872,7 @@ void n_movement::impl_t::pixel_surf( float  )
 	const auto log_hold = [ & ]( const int by ) {
 		data.m_ps_hold |= by != 0 || latched;
 		if ( by != last_by )
-			botox_dbg_log( "PSU: hold by=%s fwd=%.0f side=%.0f vz=%.2f", by == 0 ? "none" : by == 1 ? "keys" : by == 2 ? "wish" : by == 3 ? "wall" : by == 4 ? "gain" : by == 6 ? "steer" : "bounce",
+			botox_dbg_log( "PSU: hold by=%s fwd=%.0f side=%.0f vz=%.2f", by == 0 ? "none" : by == 1 ? "keys" : by == 2 ? "wish" : by == 3 ? "wall" : by == 4 ? "gain" : by == 6 ? "steer" : by == 7 ? "corner" : by == 8 ? "slide" : "bounce",
 			               cmd->m_forward_move, cmd->m_side_move, g_prediction.backup_data.m_velocity.m_z );
 		last_by = by;
 	};

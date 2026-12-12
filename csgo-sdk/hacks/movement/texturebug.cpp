@@ -492,7 +492,8 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	if ( steer ) {
 		c_user_cmd corner = user;
 		const float crop = stance || ducked0 ? k_duck_crop : 1.f;
-		const float max_wish = std::min( k_wish_max * crop, g_prediction.m_real_max_speed > 0.f ? g_prediction.m_real_max_speed : local->get_max_speed( ) );
+		/* engine clamps to max speed first, crouch crops after: 85, not 153 */
+		const float max_wish = std::min( k_wish_max, g_prediction.m_real_max_speed > 0.f ? g_prediction.m_real_max_speed : local->get_max_speed( ) ) * crop;
 		bool first_head = false;
 		const bool turned = surf_steer::corner_cmd( corner, org, vel, k_acc, max_wish, crop, corner.m_view_point.m_y, [&]( c_user_cmd c ) {
 			if ( sims_left( ) < 3 )
@@ -607,12 +608,13 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 	raw.m_forward_move = m_input_forward;
 	raw.m_side_move = m_input_side;
 	const float fwd_key = g_movement.m_user_forward_move_raw, side_key = g_movement.m_user_side_move_raw;
+	const float vel_yaw = rad2deg( std::atan2f( vel.m_y, vel.m_x ) );
 	const float wish_yaw = ( fwd_key || side_key )
-		? g_ctx.old_view_point.m_y + rad2deg( std::atan2f( -side_key, fwd_key ) )
-		: rad2deg( std::atan2f( vel.m_y, vel.m_x ) );
+		? surf_steer::steer_yaw( g_ctx.old_view_point.m_y + rad2deg( std::atan2f( -side_key, fwd_key ) ), yaw_in, vel_yaw )
+		: vel_yaw;
 	if ( steer ) {
 		c_user_cmd trial = user;
-		const int horizon = surf_steer::look_ticks( xy0, k_acc * std::min( local->get_max_speed(), k_wish_max * ( stance || ducked0 ? k_duck_crop : 1.f ) ) );
+		const int horizon = surf_steer::look_ticks( xy0, k_acc * std::min( local->get_max_speed(), k_wish_max ) * ( stance || ducked0 ? k_duck_crop : 1.f ) );
 		const auto probe = [&]( float yaw, float follow_yaw ) {
 			// Reserve the catch ladder's budget when a turn fails.
 			if ( sims_left( ) < horizon + 8 )
@@ -640,7 +642,12 @@ void n_texturebug::impl_t::texture_bug( c_user_cmd* cmd )
 		};
 		float chosen = 0.f;
 		const float next_yaw = next_normal.length_2d( ) > 0.f ? rad2deg( std::atan2f( -next_normal.m_y, -next_normal.m_x ) ) : yaw_in;
-		const bool found = surf_steer::find( wish_yaw, yaw_in, probe, chosen, next_yaw );
+		float gain_yaw = FLT_MAX;
+		if ( ( fwd_key || side_key ) && GET_VARIABLE( g_variables.m_texture_bug_wallstrafe, bool ) && surf_steer::into_face( wish_yaw, yaw_in ) ) {
+			const c_vector dir( std::cosf( deg2rad( wish_yaw ) ), std::sinf( deg2rad( wish_yaw ) ), 0.f );
+			gain_yaw = tb_wallstrafe_yaw( n, vel, 30.f, &dir, k_acc * std::min( local->get_max_speed( ), k_wish_max ) * ( stance || ducked0 ? k_duck_crop : 1.f ) );
+		}
+		const bool found = surf_steer::find( wish_yaw, yaw_in, probe, chosen, next_yaw, gain_yaw );
 		tb_restore( frame );
 		if ( found ) {
 			trial = user;
