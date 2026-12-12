@@ -11,6 +11,7 @@
 
 class c_user_cmd;
 struct ImDrawList;
+struct key_bind_t;
 
 namespace n_movement_recorder
 {
@@ -33,6 +34,7 @@ namespace n_movement_recorder
 		c_vector velocity{ };
 		/* live replay: raw = cmd before any movement feature, keys = feature binds down ( vk bitmap ) */
 		bool live         = false;
+		bool baked        = false;
 		float raw_pitch   = 0.f;
 		float raw_yaw     = 0.f;
 		float raw_forward = 0.f;
@@ -40,6 +42,9 @@ namespace n_movement_recorder
 		float raw_up      = 0.f;
 		int raw_buttons   = 0;
 		std::uint64_t keys[ 4 ]{ };
+		static constexpr int max_binds = 16;
+		std::uint32_t bind_ids[ max_binds ]{ };
+		int bind_count = 0;
 		/* mouse auto strafe type 2 ate this cmd: never reaches the cmd */
 		float strafe_mx = 0.f;
 		float strafe_my = 0.f;
@@ -98,6 +103,9 @@ namespace n_movement_recorder
 		/* game thread only */
 		bool m_recording = false;
 		std::vector< frame_t > m_recording_frames;
+		bool m_record_pushed  = false;
+		bool m_capture_pushed = false;
+		bool m_clip_pushed    = false;
 
 		std::deque< frame_t > m_clip_session;
 		bool m_clip_active      = false;
@@ -150,12 +158,20 @@ namespace n_movement_recorder
 		/* live replay. atomics: check_input asks from any thread */
 		std::atomic< unsigned long > m_feat_thread{ 0ul };
 		std::uint64_t m_feat_keys[ 4 ]{ };
+		std::uint32_t m_feat_binds[ frame_t::max_binds ]{ };
+		int m_feat_bind_count = 0;
 		bool m_feat_armed = false;
 		std::atomic< int > m_bind_state{ -1 };
 		std::atomic< bool > m_bind_force{ false };
 		std::atomic< std::uint64_t > m_bind_keys[ 4 ]{ };
+		std::atomic< std::uint32_t > m_bind_ids[ frame_t::max_binds ]{ };
+		std::atomic< int > m_bind_id_count{ 0 };
+		std::atomic< bool > m_bind_baked{ false };
 		bool m_cmd_live      = false;
 		bool m_play_has_live = false;
+		bool m_play_baked    = false;
+		int m_sent_frame     = -1;
+		const c_user_cmd* m_pending_cmd = nullptr;
 		int m_play_live      = 0;
 		float m_cmd_mouse_x  = 0.f;
 		float m_cmd_mouse_y  = 0.f;
@@ -172,16 +188,17 @@ namespace n_movement_recorder
 		}
 
 		bool in_feat_scope( ) const;
-		int bind_play( int key, int style ) const;
-		void bind_note( int key, int style );
+		int bind_play( const key_bind_t* key_data ) const;
+		void bind_note( const key_bind_t* key_data );
 		/* auto strafe type 2's eaten mouse: live frame = the route's, else noted for the frame */
 		void strafe_mouse( float& x, float& y );
 
 		/* before anything snapshots the cmd ( old_view_point, input buttons ): a live frame's raw input goes on here */
 		void begin_cmd( c_user_cmd* cmd );
 		void capture_user_input( c_user_cmd* cmd );
-		void apply_playback( c_user_cmd* cmd, bool relay = false ) const;
+		void apply_playback( c_user_cmd* cmd, std::size_t index = static_cast< std::size_t >( -1 ) ) const;
 		void on_create_move( c_user_cmd* cmd );
+		void finish_cmd( c_user_cmd* cmd );
 		void on_frame_stage( int stage );
 		void on_paint_traverse( );
 		void on_end_scene( );
@@ -206,7 +223,7 @@ namespace n_movement_recorder
 		static bool select_weapon( c_user_cmd* cmd, const frame_t& frame );
 		float yaw_offset( size_t idx ) const;
 		c_angle camera_at( size_t idx, float now ) const;
-		void playback_view( c_user_cmd* cmd, const c_angle& own ) const;
+		void playback_view( c_user_cmd* cmd, const c_angle& own, std::size_t index ) const;
 		void sync_binds( );
 		void check_map_change( );
 		void apply_replay_jetpack( bool active );

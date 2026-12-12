@@ -2,6 +2,7 @@
 #include <any>
 #include <deque>
 #include <filesystem>
+#include <type_traits>
 #include <vector>
 
 #include "../../dependencies/fnv1a/fnv1a.h"
@@ -38,6 +39,10 @@ struct variable_object_t {
 	template< typename T >
 	void set( T value )
 	{
+		if constexpr ( std::is_same_v< T, key_bind_t > ) {
+			if ( const T* old = std::any_cast< T >( &m_value ) )
+				value.m_id = old->m_id;
+		}
 		m_value.emplace< T >( value );
 	}
 
@@ -93,6 +98,8 @@ namespace n_config
 		std::uint32_t add_new_variable( const char* name, const unsigned int name_hash, const unsigned int type_hash, const T default_value )
 		{
 			m_variables.emplace_back( name, name_hash, type_hash, std::make_any< T >( default_value ) );
+			if constexpr ( std::is_same_v< T, key_bind_t > )
+				m_variables.back( ).template get< T >( ).m_id = name_hash;
 			return m_variables.size( ) - 1U;
 		}
 	};

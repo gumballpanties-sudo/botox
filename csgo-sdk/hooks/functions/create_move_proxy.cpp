@@ -403,7 +403,7 @@ void __stdcall create_move( int sequence_number, float input_sample_frametime, b
 		}
 
 		/* raw frame: laid here as before; live frame: already on ( begin_cmd ) */
-		g_movement_recorder.apply_playback( cmd, true );
+		g_movement_recorder.apply_playback( cmd );
 
 		gnd_wish_start( );
 		g_aimbot.nospread_pre_move( );
@@ -452,8 +452,8 @@ void __stdcall create_move( int sequence_number, float input_sample_frametime, b
 
 		g_lua.on_create_move( cmd, &send_packet, true );
 
-		/* pre features may have rewritten it: predict + detect on the exact recorded inputs ( live frame: theirs stays ) */
-		g_movement_recorder.apply_playback( cmd, true );
+		/* pre features may have rewritten it: predict + detect on the exact recorded inputs */
+		g_movement_recorder.apply_playback( cmd );
 
 		cmd_start_guard( "pre_end", true );
 		g_prediction.begin( g_ctx.m_local, cmd, true );
@@ -606,6 +606,8 @@ void __stdcall create_move( int sequence_number, float input_sample_frametime, b
 		edge_surf_final_stamp( cmd );
 		air_align_final_stamp( cmd );
 	}
+
+	g_movement_recorder.finish_cmd( cmd );
 
 	/* fireman view silent_view could not hide ( ladder moves read the view ): FSN animates the 3p model with your view instead */
 	{

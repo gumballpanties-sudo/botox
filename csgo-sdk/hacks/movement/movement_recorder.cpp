@@ -170,7 +170,8 @@ namespace
 	}
 
 	/* live = a feature bind was armed or the features changed the cmd: playback flies it again from the raw input */
-	void stamp_live( frame_t& f, const frame_t& raw, const std::uint64_t* keys, const bool armed )
+	void stamp_live( frame_t& f, const frame_t& raw, const std::uint64_t* keys, const std::uint32_t* bind_ids, const int bind_count,
+	                 const bool armed )
 	{
 		f.raw_pitch   = raw.view_pitch;
 		f.raw_yaw     = raw.view_yaw;
@@ -180,6 +181,9 @@ namespace
 		f.raw_buttons = raw.buttons;
 		for ( int i = 0; i < 4; ++i )
 			f.keys[ i ] = keys[ i ];
+		f.bind_count = std::clamp( bind_count, 0, frame_t::max_binds );
+		for ( int i = 0; i < f.bind_count; ++i )
+			f.bind_ids[ i ] = bind_ids[ i ];
 		f.live = armed || cmd_changed( f );
 	}
 
@@ -188,6 +192,7 @@ namespace
 		f.strafe_mx   = from.strafe_mx;
 		f.strafe_my   = from.strafe_my;
 		f.live        = from.live;
+		f.baked       = from.baked;
 		f.raw_pitch   = from.raw_pitch;
 		f.raw_yaw     = from.raw_yaw;
 		f.raw_forward = from.raw_forward;
@@ -196,6 +201,9 @@ namespace
 		f.raw_buttons = from.raw_buttons;
 		for ( int i = 0; i < 4; ++i )
 			f.keys[ i ] = from.keys[ i ];
+		f.bind_count = from.bind_count;
+		for ( int i = 0; i < f.bind_count; ++i )
+			f.bind_ids[ i ] = from.bind_ids[ i ];
 	}
 
 	/* cs:go ground accelerate is a speed command ( along wish dir: v -> min( v + step, wish ) ), so ask for the speed that
@@ -352,8 +360,16 @@ static bool read_clip_from_file( const std::filesystem::path& file_path, n_movem
 			f.keys[ 1 ]    = jf.value( "k1", std::uint64_t{ 0 } );
 			f.keys[ 2 ]    = jf.value( "k2", std::uint64_t{ 0 } );
 			f.keys[ 3 ]    = jf.value( "k3", std::uint64_t{ 0 } );
+			if ( const auto it = jf.find( "bids" ); it != jf.end( ) && it->is_array( ) ) {
+				for ( const auto& id : *it ) {
+					if ( f.bind_count >= n_movement_recorder::frame_t::max_binds )
+						break;
+					f.bind_ids[ f.bind_count++ ] = id.get< std::uint32_t >( );
+				}
+			}
 			f.strafe_mx    = jf.value( "smx", 0.f );
 			f.strafe_my    = jf.value( "smy", 0.f );
+			f.baked        = jf.value( "fin", false );
 			clip_out.frames.emplace_back( std::move( f ) );
 		}
 	} catch ( ... ) {
@@ -409,11 +425,19 @@ static bool write_clip_to_file( const std::filesystem::path& file_path, const n_
 			for ( int i = 0; i < 4; ++i )
 				if ( f.keys[ i ] )
 					jf[ k_key_names[ i ] ] = f.keys[ i ];
+			if ( f.bind_count > 0 ) {
+				json ids = json::array( );
+				for ( int i = 0; i < std::min( f.bind_count, n_movement_recorder::frame_t::max_binds ); ++i )
+					ids.push_back( f.bind_ids[ i ] );
+				jf[ "bids" ] = std::move( ids );
+			}
 			if ( f.strafe_mx != 0.f || f.strafe_my != 0.f ) {
 				jf[ "smx" ] = f.strafe_mx;
 				jf[ "smy" ] = f.strafe_my;
 			}
 		}
+		if ( f.baked )
+			jf[ "fin" ] = true;
 		j[ "frames" ].push_back( jf );
 	}
 
@@ -779,6 +803,7 @@ bool n_movement_recorder::impl_t::play_clip( size_t index )
 	/* no live frame ( old clip ) = the old replay: binds follow the keyboard, every cmd re-laid */
 	const int live  = static_cast< int >( std::count_if( c.frames.begin( ), c.frames.end( ), [ ]( const frame_t& f ) { return f.live; } ) );
 	m_play_has_live = live > 0;
+	m_play_baked    = std::any_of( c.frames.begin( ), c.frames.end( ), [ ]( const frame_t& f ) { return f.baked; } );
 	m_play_live     = 0;
 
 	botox_dbg_log( "REC: play %s ticks=%d live=%d dist=%.2f yaw=%d in=%.2f out=%.2f\n", c.filename.c_str( ), static_cast< int >( c.frames.size( ) ), live,
@@ -850,6 +875,7 @@ void n_movement_recorder::impl_t::force_stop( bool keep_played )
 	m_play_idx       = 0;
 	m_approach_ticks = 0;
 	m_cmd_live       = false;
+	m_play_baked     = false;
 
 	/* take over: ticks really sent ( m_play_capture ) seed the clipper session; go on recording only if opted in */
 	if ( keep_played && was_playing && !m_play_capture.empty( ) ) {
@@ -938,6 +964,7 @@ void n_movement_recorder::impl_t::capture_user_input( c_user_cmd* cmd )
 	m_user_move_mask      = cmd->m_buttons & ( in_forward | in_back | in_moveleft | in_moveright | in_jump | in_duck );
 
 	m_feat_keys[ 0 ] = m_feat_keys[ 1 ] = m_feat_keys[ 2 ] = m_feat_keys[ 3 ] = 0ull;
+	m_feat_bind_count                                                          = 0;
 	m_feat_armed                                                               = false;
 	m_cmd_mouse_x = m_cmd_mouse_y = 0.f;
 	m_cmd_live = m_playing && m_play_idx < m_play_frames.size( ) && m_play_frames[ m_play_idx ].live && GET_VARIABLE( g_variables.m_movement_rec, bool );
@@ -988,41 +1015,75 @@ bool n_movement_recorder::impl_t::in_feat_scope( ) const
 	return m_feat_thread.load( ) == GetCurrentThreadId( );
 }
 
-/* -1 = ask the keyboard. approach / raw frame = nothing was armed there; live frame = the recorded key, style 0 = on */
-int n_movement_recorder::impl_t::bind_play( const int key, const int style ) const
+/* -1 = ask the keyboard. approach / raw frame = nothing was armed there; live frame = the recorded bind, style 0 = on */
+int n_movement_recorder::impl_t::bind_play( const key_bind_t* key_data ) const
 {
 	const int state = m_bind_state.load( );
-	if ( state < 0 || !m_bind_force.load( ) )
+	if ( state < 0 || !m_bind_force.load( ) || !key_data )
 		return -1;
-	if ( state == 0 )
+	// mega fix ultra super duper simple dimple
+	if ( state == 0 || m_bind_baked.load( ) )
 		return 0;
-	if ( style != 1 && style != 2 )
+	if ( key_data->m_key_style == 0 )
 		return 1;
+
+	const std::uint32_t id = key_data->m_id;
+	const int count        = m_bind_id_count.load( );
+	if ( id && count > 0 ) {
+		for ( int i = 0; i < count; ++i )
+			if ( m_bind_ids[ i ].load( ) == id )
+				return 1;
+		return 0;
+	}
+
+	const int key = key_data->m_key;
 	return key > 0 && key < 256 && ( ( m_bind_keys[ key >> 6 ].load( ) >> ( key & 63 ) ) & 1ull ) ? 1 : 0;
 }
 
-void n_movement_recorder::impl_t::bind_note( const int key, const int style )
+void n_movement_recorder::impl_t::bind_note( const key_bind_t* key_data )
 {
+	if ( !key_data )
+		return;
+
 	m_feat_armed = true;
-	if ( ( style == 1 || style == 2 ) && key > 0 && key < 256 )
-		m_feat_keys[ key >> 6 ] |= 1ull << ( key & 63 );
+	if ( ( key_data->m_key_style == 1 || key_data->m_key_style == 2 ) && key_data->m_key > 0 && key_data->m_key < 256 )
+		m_feat_keys[ key_data->m_key >> 6 ] |= 1ull << ( key_data->m_key & 63 );
+
+	const std::uint32_t id = key_data->m_id;
+	if ( !id )
+		return;
+	for ( int i = 0; i < m_feat_bind_count; ++i )
+		if ( m_feat_binds[ i ] == id )
+			return;
+	if ( m_feat_bind_count < frame_t::max_binds )
+		m_feat_binds[ m_feat_bind_count++ ] = id;
 }
 
 /* state of the frame this cmd sends; the tick after the last frame is the player's again */
 void n_movement_recorder::impl_t::sync_binds( )
 {
 	const bool frame = m_playing && m_play_idx < m_play_frames.size( ) && GET_VARIABLE( g_variables.m_movement_rec, bool );
-	if ( frame )
+	if ( frame ) {
+		const frame_t& f = m_play_frames[ m_play_idx ];
 		for ( int i = 0; i < 4; ++i )
-			m_bind_keys[ i ] = m_play_frames[ m_play_idx ].keys[ i ];
-	m_bind_force = m_play_has_live;
-	m_bind_state = frame ? ( m_play_frames[ m_play_idx ].live ? 1 : 0 ) : m_wish_to_start ? 0 : -1;
+			m_bind_keys[ i ] = f.keys[ i ];
+		const int count = std::clamp( f.bind_count, 0, frame_t::max_binds );
+		for ( int i = 0; i < count; ++i )
+			m_bind_ids[ i ] = f.bind_ids[ i ];
+		m_bind_id_count = count;
+		m_bind_baked    = f.baked;
+	} else {
+		m_bind_id_count = 0;
+		m_bind_baked    = false;
+	}
+	m_bind_force = m_play_has_live || m_play_baked;
+	m_bind_state = frame ? ( m_play_frames[ m_play_idx ].live && !m_play_frames[ m_play_idx ].baked ? 1 : 0 ) : m_wish_to_start ? 0 : -1;
 }
 
 /* movement fix keeps the cmd's world wish dir under the sent view; same view = untouched, bit exact */
-void n_movement_recorder::impl_t::playback_view( c_user_cmd* cmd, const c_angle& own ) const
+void n_movement_recorder::impl_t::playback_view( c_user_cmd* cmd, const c_angle& own, const std::size_t index ) const
 {
-	const c_angle view = camera_locked( ) ? camera_at( m_play_idx, now_real( ) ) : own;
+	const c_angle view = camera_locked( ) ? camera_at( index, now_real( ) ) : own;
 	if ( view.m_x == cmd->m_view_point.m_x && view.m_y == cmd->m_view_point.m_y )
 		return;
 	start_movement_fix( cmd );
@@ -1031,25 +1092,20 @@ void n_movement_recorder::impl_t::playback_view( c_user_cmd* cmd, const c_angle&
 }
 
 /* cmd-only: create_move calls it early too, so features + prediction see the replayed inputs.
-   live frame: the raw input goes on once ( first call ), the features fly it, relay = no-op */
-void n_movement_recorder::impl_t::apply_playback( c_user_cmd* cmd, const bool relay ) const
+   always the recorded final cmd: a live frame must replay even with its feature disabled or rebound */
+void n_movement_recorder::impl_t::apply_playback( c_user_cmd* cmd, const std::size_t index ) const
 {
-	if ( !cmd || !m_playing || m_play_idx >= m_play_frames.size( ) || !GET_VARIABLE( g_variables.m_movement_rec, bool ) )
+	if ( !cmd || !GET_VARIABLE( g_variables.m_movement_rec, bool ) )
 		return;
-	if ( relay && m_cmd_live )
+
+	const bool implicit  = index == static_cast< std::size_t >( -1 );
+	const std::size_t idx = implicit ? m_play_idx : index;
+	if ( idx >= m_play_frames.size( ) || ( implicit && !m_playing ) )
 		return;
 
 	const c_angle backup_view = cmd->m_view_point;
-	const frame_t& f          = m_play_frames[ m_play_idx ];
+	const frame_t& f          = m_play_frames[ idx ];
 	f.replay( cmd );
-	if ( m_cmd_live ) {
-		cmd->m_view_point.m_x = f.raw_pitch;
-		cmd->m_view_point.m_y = f.raw_yaw;
-		cmd->m_forward_move   = f.raw_forward;
-		cmd->m_side_move      = f.raw_side;
-		cmd->m_up_move        = f.raw_up;
-		cmd->m_buttons        = ( cmd->m_buttons & ~k_move_mask ) | ( f.raw_buttons & k_move_mask );
-	}
 
 	if ( GET_VARIABLE( g_variables.m_movement_rec_force_weapon, bool ) ) {
 		cmd->m_weapon_select   = 0;
@@ -1057,8 +1113,7 @@ void n_movement_recorder::impl_t::apply_playback( c_user_cmd* cmd, const bool re
 		select_weapon( cmd, f );
 	}
 
-	if ( !m_cmd_live )
-		playback_view( cmd, backup_view );
+	playback_view( cmd, backup_view, idx );
 }
 
 /* smooth end: offset eases to 0, spin decelerates to a stop over the last n seconds */
@@ -1111,6 +1166,10 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 	const unsigned requests = m_requests.exchange( 0u );
 
 	std::scoped_lock lock( m_clips_mutex );
+
+	m_record_pushed = m_capture_pushed = m_clip_pushed = false;
+	m_sent_frame = -1;
+	m_pending_cmd = cmd;
 
 	if ( !GET_VARIABLE( g_variables.m_movement_rec, bool ) ) {
 		if ( m_playing || m_wish_to_start || m_recording || m_clip_active )
@@ -1176,6 +1235,7 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 		const bool keep = !user_moved || m_cmd_live;
 		if ( keep && m_playing && m_play_idx < m_play_frames.size( ) )
 			stop_idx = static_cast< int >( m_play_idx );
+		m_sent_frame = stop_idx;
 		force_stop( true );
 		if ( !keep )
 			m_user_input.replay( cmd );
@@ -1312,13 +1372,12 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 			botox_dbg_log( "REC: done ticks=%d\n", static_cast< int >( m_play_frames.size( ) ) );
 			force_stop( );
 		} else {
+			m_sent_frame = static_cast< int >( m_play_idx );
 			apply_replay_jetpack( m_play_frames[ m_play_idx ].jetpack );
-			/* live: the features flew the raw input off the real hull, their cmd goes out under the sent view */
-			if ( m_cmd_live ) {
-				playback_view( cmd, c_angle( m_user_input.view_pitch, m_user_input.view_yaw, cmd->m_view_point.m_z ) );
+			/* the recorded final cmd goes out even if the feature that made it is off or rebound */
+			apply_playback( cmd );
+			if ( m_cmd_live )
 				++m_play_live;
-			} else
-				apply_playback( cmd );
 			++m_play_idx;
 			m_step_realtime = now_real( );
 		}
@@ -1327,7 +1386,7 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 	cmd->m_view_point.normalize( );
 
 	g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
-	frame_t f( cmd, g_ctx.m_local->get_origin( ) );
+	frame_t f( cmd, g_ctx.m_local->get_abs_origin( ) );
 	f.jetpack = m_replay_jetpack_active;
 	/* a replayed tick ( stop key tick too ) keeps the route's live half, your own tick gets this cmd's */
 	if ( m_playing && m_play_idx > 0 )
@@ -1335,7 +1394,7 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 	else if ( stop_idx >= 0 )
 		copy_live( f, m_play_frames[ stop_idx ] );
 	else if ( !flown && !owns_cmd( ) ) {
-		stamp_live( f, m_user_input, m_feat_keys, m_feat_armed );
+		stamp_live( f, m_user_input, m_feat_keys, m_feat_binds, m_feat_bind_count, m_feat_armed );
 		f.strafe_mx = m_cmd_mouse_x;
 		f.strafe_my = m_cmd_mouse_y;
 	}
@@ -1343,6 +1402,7 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 	/* frame m_play_idx - 1 went out this tick: its recorded start pos vs ours = desync */
 	if ( m_playing && m_play_idx > 0 ) {
 		m_play_capture.push_back( f );
+		m_capture_pushed = true;
 		const size_t idx  = m_play_idx - 1;
 		const float drift = f.position.dist_to( m_play_frames[ idx ].position );
 		m_play_max_drift  = std::max( m_play_max_drift, drift );
@@ -1360,10 +1420,58 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 	else {
 		const bool input = move_input( cmd );
 		clip_tick( f, input && at_rest( true ), !input && at_rest( false ) );
+		if ( m_clip_active && !m_clip_session.empty( ) )
+			m_clip_pushed = true;
 	}
 
-	if ( m_recording )
+	if ( m_recording ) {
 		m_recording_frames.push_back( f );
+		m_record_pushed = true;
+	}
+}
+
+void n_movement_recorder::impl_t::finish_cmd( c_user_cmd* cmd )
+{
+	if ( !cmd )
+		return;
+
+	const bool current    = m_pending_cmd == cmd;
+	const bool record     = m_record_pushed;
+	const bool capture    = m_capture_pushed;
+	const bool clip       = m_clip_pushed;
+	const int sent_frame  = m_sent_frame;
+
+	m_record_pushed = m_capture_pushed = m_clip_pushed = false;
+	m_sent_frame    = -1;
+	m_pending_cmd   = nullptr;
+
+	if ( !GET_VARIABLE( g_variables.m_movement_rec, bool ) )
+		return;
+
+	std::scoped_lock lock( m_clips_mutex );
+
+	const auto stamp = [ & ]( frame_t& f ) {
+		f.view_pitch = cmd->m_view_point.m_x;
+		f.view_yaw   = cmd->m_view_point.m_y;
+		f.forward    = cmd->m_forward_move;
+		f.side       = cmd->m_side_move;
+		f.up         = cmd->m_up_move;
+		f.buttons    = cmd->m_buttons;
+		f.mouse_dx   = cmd->m_mouse_delta_x;
+		f.mouse_dy   = cmd->m_mouse_delta_y;
+		f.baked      = true;
+	};
+
+	if ( current && sent_frame >= 0 && static_cast< size_t >( sent_frame ) < m_play_frames.size( ) &&
+	     m_play_frames[ sent_frame ].baked )
+		apply_playback( cmd, static_cast< size_t >( sent_frame ) );
+
+	if ( current && record && !m_recording_frames.empty( ) )
+		stamp( m_recording_frames.back( ) );
+	if ( current && capture && !m_play_capture.empty( ) )
+		stamp( m_play_capture.back( ) );
+	if ( current && clip && m_clip_active && !m_clip_session.empty( ) )
+		stamp( m_clip_session.back( ) );
 }
 
 void n_movement_recorder::impl_t::on_frame_stage( int stage )
