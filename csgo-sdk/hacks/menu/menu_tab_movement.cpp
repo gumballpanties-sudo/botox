@@ -451,6 +451,18 @@ void n_menu::impl_t::tab_movement( )
 			ImGui::Checkbox( "fast ladder", &GET_VARIABLE( g_variables.m_fast_ladder, bool ) );
 			ImGui::Keybind( "fast ladder key", &GET_VARIABLE( g_variables.m_fast_ladder_key, key_bind_t ) );
 
+			ImGui::Checkbox( "auto ladder runboost", &GET_VARIABLE( g_variables.m_ladder_boost, bool ) );
+			if ( GET_VARIABLE( g_variables.m_ladder_boost, bool ) ) {
+				ImGui::OptionPopup(
+					"auto ladder runboost settings",
+					[ & ]( ) {
+						ImGui::Label( "auto ladder runboost keybind" );
+						ImGui::Keybind( "auto ladder runboost key", &GET_VARIABLE( g_variables.m_ladder_boost_key, key_bind_t ) );
+						ImGui::SliderInt( "lead ticks##ladder runboost", &GET_VARIABLE( g_variables.m_ladder_boost_lead, int ), -4, 4 );
+					},
+					ImVec2( 220.f, -1.f ) );
+			}
+
 			ImGui::Checkbox( "edge bug", &GET_VARIABLE( g_variables.edge_bug, bool ) );
 
 			if ( GET_VARIABLE( g_variables.edge_bug, bool ) ) {
@@ -1611,7 +1623,7 @@ void n_menu::impl_t::tab_movement( )
 					                       { "edgebug", "pixelsurf", "edgejump", "longjump", "delayhop", "minijump", "jumpbug", "texturebug",
 					                         "airstuck", "wallclimb", "autostrafe", "ps assist", "fireman", "ladder bug", "ladder glide",
 					                         "freelook climb", "fast ladder", "one hop", "auto crouch", "auto bounce", "tung surf", "edge skip", "half sideways",
-					                         "zeus bug", "air freeze", "edge surf", "edge catch", "air align", "backstab" },
+					                         "zeus bug", "air freeze", "edge surf", "edge catch", "air align", "backstab", "ladder runboost" },
 					                       GET_VARIABLE( g_variables.m_key_indicators, std::vector< bool > ).size( ) );
 
 						/* per-bind label override; empty = stock label (hint). buffer 16 = 15 chars keeps the

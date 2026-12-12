@@ -499,6 +499,8 @@ namespace
 	}
 }
 
+bool player_passable( c_base_entity* local, c_base_entity* e ) { return aa_player_passable( local, e ); }
+
 /* end of create_move: a later feature ( fireman / wc ... ) rewrote our park = no server verdict, never grow the margin off it.
    10-07 20:18 log: every repeat refusal sat on a WC STOMP@fire_man, margin 2 -> 32 = park dead on that wall */
 /* movement PRE right after its predicted frame restore = the START this cmd runs from ( create_move end can hold an edgebug probe's

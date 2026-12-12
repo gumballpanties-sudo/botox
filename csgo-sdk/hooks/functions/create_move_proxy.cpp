@@ -393,6 +393,7 @@ void __stdcall create_move( int sequence_number, float input_sample_frametime, b
 		     g_ctx.m_local->get_observer_mode( ) != e_obs_mode::obs_mode_none ) {
 			g_movement.m_edgebug_data.reset( );
 			g_movement.m_pixelsurf_data.reset( );
+			g_movement.m_ladder_boost_climbs = false;
 			/* EdgeBugPostPredict never runs here: a plan latched at death would hold mouse lock */
 			g_edgebug.m_found  = false;
 			g_edgebug.m_ducked = false;
@@ -607,13 +608,13 @@ void __stdcall create_move( int sequence_number, float input_sample_frametime, b
 		air_align_final_stamp( cmd );
 	}
 
-	/* fireman view silent_view could not hide ( ladder moves read the view ): FSN animates the 3p model with your view instead */
+	/* fireman / ladder runboost view silent_view could not hide ( ladder moves read the view ): FSN animates the 3p model with your view instead */
 	{
 		c_angle engine{ };
 		g_interfaces.m_engine_client->get_view_angles( engine );
 		c_angle d = cmd->m_view_point - engine;
 		d.normalize( );
-		g_fireman_view_forced = local && local->is_alive( ) && ( g_movement.m_fireman_data.owns_cmd || g_movement.m_fireman_data.is_ladder ) &&
+		g_fireman_view_forced = local && local->is_alive( ) && ( g_movement.m_fireman_data.owns_cmd || g_movement.m_fireman_data.is_ladder || g_movement.m_ladder_boost_climbs ) &&
 		                        ( std::fabsf( d.m_x ) > 0.001f || std::fabsf( d.m_y ) > 0.001f );
 	}
 

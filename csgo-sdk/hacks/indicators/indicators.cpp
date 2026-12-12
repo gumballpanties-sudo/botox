@@ -2257,6 +2257,9 @@ void n_indicators::impl_t::keybind_indicators( )
 	add_plain( GET_VARIABLE( g_variables.m_ladder_glide, bool ), key_lg, label_lg, g_variables.m_ladder_glide_key );
 	add_plain( GET_VARIABLE( g_variables.m_ladder_freelook_climb, bool ), key_lfc, label_lfc, g_variables.m_ladder_freelook_climb_key );
 	add_plain( GET_VARIABLE( g_variables.m_fast_ladder, bool ), key_fl, label_fl, g_variables.m_fast_ladder_key );
+	if ( GET_VARIABLE( g_variables.m_ladder_boost, bool ) && key_indicators.size( ) > e_keybind_indicators::key_lrb &&
+	     key_indicators[ e_keybind_indicators::key_lrb ] )
+		add_hit( label_lrb, g_movement.m_ladder_boost_climbs, g_input.check_input( &GET_VARIABLE( g_variables.m_ladder_boost_key, key_bind_t ) ) );
 	add_plain( GET_VARIABLE( g_variables.m_auto_one_hop, bool ), key_oh, label_oh, g_variables.m_auto_one_hop_key );
 	add_plain( GET_VARIABLE( g_variables.m_auto_crouch, bool ), key_ac, label_ac, g_variables.m_auto_crouch_key );
 	add_plain( GET_VARIABLE( g_variables.m_auto_bounce, bool ), key_ab, label_ab, g_variables.m_auto_bounce_key );

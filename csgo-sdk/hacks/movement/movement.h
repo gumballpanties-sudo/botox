@@ -563,6 +563,7 @@ namespace n_movement
 		struct ladder_bug_t {
 			bool founded = false;
 		} m_ladder_bug_data;
+		bool m_ladder_boost_climbs = false;
 		struct texture_debug_ray_t {
 			c_vector start{ };
 			c_vector end{ };
@@ -989,6 +990,7 @@ namespace n_movement
 		void ladder_bug( c_user_cmd* cmd );
 		void fast_ladder( c_user_cmd* cmd );
 		void ladder_glide( c_user_cmd* cmd );
+		void ladder_boost( c_user_cmd* cmd );
 		void anti_ladder( c_user_cmd* cmd );
 		void auto_one_hop( c_user_cmd* cmd );
 		void blockbot( c_user_cmd* cmd );

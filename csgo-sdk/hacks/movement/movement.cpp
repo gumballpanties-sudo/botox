@@ -2,6 +2,7 @@
 #include "movement_internal.h"
 #include "surf_steer.h"
 #include "surf_corner_cmd.h"
+#include "ladder_boost_core.h"
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -1330,6 +1331,8 @@ void n_movement::impl_t::on_create_move_post( )
 				this->anti_ladder( g_ctx.m_cmd );
 			}
 			gnd_wish_check( "anti_ladder", true );
+			this->ladder_boost( g_ctx.m_cmd );
+			gnd_wish_check( "ladder_boost", true );
 		}
 	}
 }
@@ -3027,6 +3030,153 @@ void n_movement::impl_t::ladder_glide( c_user_cmd* cmd )
 			cmd->m_buttons |= in_moveleft;
 		}
 	}
+}
+
+/* auto goomba on ladders. W climb = 220 u/s, they only leave your head over 250: look up + strafe into the face = 312.
+   climbs only the ticks a landing needs, keys and view stay yours the rest. needs solid players ( teammates: mp_solid_teammates 1 ) */
+bool player_passable( c_base_entity* local, c_base_entity* e );
+void n_movement::impl_t::ladder_boost( c_user_cmd* cmd )
+{
+	m_ladder_boost_climbs = false;
+	if ( !cmd || g_ctx.m_eject_restoring )
+		return;
+
+	/* on a ladder: one line each time the answer to "why no climb" changes */
+	static const char* s_why = nullptr;
+	const auto witness       = [ ]( const char* why ) {
+		if ( g_prediction.backup_data.m_move_type != move_type_ladder )
+			why = nullptr;
+		if ( why && why != s_why )
+			botox_dbg_log( "LRB: gate %s", why );
+		s_why = why;
+	};
+	if ( !GET_VARIABLE( g_variables.m_ladder_boost, bool ) ) {
+		witness( "checkbox off" );
+		return;
+	}
+
+	constexpr int k_players = 64;
+	static float s_sim[ k_players + 1 ]{ };
+	static int s_sim_tick[ k_players + 1 ]{ };
+	static struct {
+		int index = 0, left = 0;
+		float max_vz = 0.f;
+	} s_watch;
+
+	c_base_entity* const local = g_ctx.m_local;
+	const int server_tick      = g_interfaces.m_client_state->m_delta_tick;
+	const int last             = std::min( g_interfaces.m_global_vars_base->m_max_clients, k_players );
+	const auto player          = [ & ]( const int i ) -> c_base_entity* {
+		const auto e = g_interfaces.m_client_entity_list->get< c_base_entity >( i );
+		return e && e != local && e->is_player( ) && !e->is_dormant( ) && e->is_alive( ) ? e : nullptr;
+	};
+
+	/* before the key gate: choke age ( ticks since their simtime moved ) + what the last climb gave them */
+	for ( int i = 1; i <= last; ++i )
+		if ( const auto e = player( i ); e && ( e->get_simulation_time( ) != s_sim[ i ] || s_sim_tick[ i ] > server_tick ) ) {
+			s_sim[ i ]      = e->get_simulation_time( );
+			s_sim_tick[ i ] = server_tick;
+		}
+	if ( s_watch.left > 0 ) {
+		if ( const auto e = player( s_watch.index ) )
+			s_watch.max_vz = std::max( s_watch.max_vz, e->get_velocity( ).m_z );
+		if ( --s_watch.left == 0 )
+			botox_dbg_log( "LRB: result ent=%d hit=%d max_vz=%.0f", s_watch.index, s_watch.max_vz > n_ladder_boost::k_leave_vz ? 1 : 0, s_watch.max_vz );
+	}
+
+	if ( const char* gate = !g_input.check_input( &GET_VARIABLE( g_variables.m_ladder_boost_key, key_bind_t ) )         ? "key up"
+	                        : g_prediction.backup_data.m_move_type != move_type_ladder                                 ? "no ladder"
+	                        : ( cmd->m_buttons & in_jump )                                                              ? "jump held"
+	                        : m_fireman_data.is_ladder || m_fireman_data.owns_cmd                                       ? "fireman"
+	                        : m_ladder_freelook_climb_data.m_phase != ladder_freelook_climb_data_t::phase_idle ? "freelook climb"
+	                                                                                                                    : nullptr ) {
+		witness( gate );
+		return;
+	}
+	const auto box = local->get_collideable( );
+	if ( !box )
+		return;
+
+	const float dt     = n_tick::engine_interval( );
+	const float g      = g_convars.float_or( HASH_BT( "sv_gravity" ), 800.f );
+	const c_vector org = g_prediction.backup_data.m_origin;
+	const float head   = org.m_z + box->get_obb_maxs( ).m_z;
+
+	const auto run = [ & ]( c_user_cmd& c ) {
+		g_prediction.restore_entity_to_predicted_frame( g_interfaces.m_prediction->m_commands_predicted - 1 );
+		g_prediction.begin( local, &c );
+		g_prediction.end( local );
+		return local->get_move_type( ) == move_type_ladder ? local->get_velocity( ).m_z : 0.f;
+	};
+
+	const c_vector n = local->get_ladder_normal( );
+	c_user_cmd climb = *cmd;
+	climb.m_buttons  = ( climb.m_buttons & ~( in_back | in_moveleft | in_duck | in_speed ) ) | in_forward | in_moveright;
+	climb.m_forward_move = climb.m_side_move = 450.f;
+	climb.m_view_point   = c_angle( -89.f, rad2deg( std::atan2( -n.m_x, n.m_y ) ), 0.f );
+	float climb_vz       = -1.f; /* simmed once, only with someone in reach */
+
+	static constexpr const char* k_stages[]{ "nobody in air", "passable ( mp_solid_teammates / noblock )", "not over head", "climb too slow", "not time yet", "misses you in xy", "climb" };
+	int stage        = 0;
+	const auto reach_stage = [ & ]( const int s ) { stage = std::max( stage, s ); };
+
+	for ( int i = 1; i <= last; ++i ) {
+		const auto e = player( i );
+		if ( !e || ( e->get_flags( ) & fl_onground ) || ( e->get_move_type( ) & 0xFF ) != move_type_walk )
+			continue;
+		reach_stage( 1 );
+		if ( player_passable( local, e ) )
+			continue;
+		const auto their_box = e->get_collideable( );
+		if ( !their_box )
+			continue;
+		reach_stage( 2 );
+
+		/* snapshot -> the server tick this cmd runs in. ponytail: parabola + straight xy, run their ProcessMovement if ledges eat landings */
+		const int stale = std::max( server_tick - s_sim_tick[ i ], 0 );
+		const int ahead = std::clamp( static_cast< int >( g_lagcomp.real_latency( ) / dt + 0.5f ) + stale + GET_VARIABLE( g_variables.m_ladder_boost_lead, int ), 0,
+		                              static_cast< int >( 0.5f / dt ) );
+		const float t0  = dt * static_cast< float >( ahead );
+
+		/* other players' velocity = origin delta / simtime delta ( c_baseplayer.cpp:1139 ), so half that span older than the origin */
+		const float span = std::clamp( e->get_simulation_time( ) - e->get_old_simulation_time( ), 0.f, 0.1f );
+		const c_vector at = e->get_origin( ), v = e->get_velocity( );
+		const float vz0 = v.m_z - g * span * 0.5f;
+		const float gap = at.m_z + n_ladder_boost::rise( vz0, g, t0 ) - head;
+		if ( gap <= n_ladder_boost::k_touch || gap > 300.f )
+			continue;
+
+		if ( climb_vz < 0.f )
+			climb_vz = std::max( run( climb ), 0.f );
+		reach_stage( 3 );
+		if ( !n_ladder_boost::launches( climb_vz, dt ) )
+			break;
+		reach_stage( 4 );
+
+		const auto plan = n_ladder_boost::plan( gap, vz0 - g * t0, climb_vz, g, dt );
+		if ( plan.start != 0 )
+			continue;
+		reach_stage( 5 );
+		const float t     = t0 + dt * static_cast< float >( plan.ticks );
+		const float reach = box->get_obb_maxs( ).m_x + their_box->get_obb_maxs( ).m_x;
+		if ( std::fabsf( at.m_x + v.m_x * t - org.m_x ) >= reach || std::fabsf( at.m_y + v.m_y * t - org.m_y ) >= reach )
+			continue;
+
+		m_ladder_boost_climbs = true;
+		reach_stage( 6 );
+		if ( s_watch.left <= 0 )
+			s_watch = { i, ahead + static_cast< int >( 0.2f / dt ), 0.f };
+		botox_dbg_log( "LRB: climb ent=%d gap=%.1f vz=%.0f climb=%.0f ticks=%d score=%d ahead=%d stale=%d", i, gap, vz0 - g * t0, climb_vz, plan.ticks,
+		               plan.score, ahead, stale );
+		break;
+	}
+
+	witness( k_stages[ stage ] );
+
+	if ( m_ladder_boost_climbs )
+		*cmd = climb;
+	else if ( climb_vz >= 0.f )
+		run( *cmd ); /* probe ran: leave the real cmd's end behind */
 }
 
 static struct {
