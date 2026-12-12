@@ -968,6 +968,7 @@ namespace
 		};
 
 		const auto finish_pin = [ & ]( const float c_pin, const c_user_cmd& base_probe, const float base_vz ) -> bool {
+			const float base_speed = runner.local->get_velocity( ).length_2d( );
 			out_exact_pin = true;
 			out_cmd       = base_probe;
 			out_vz        = base_vz;
@@ -977,7 +978,8 @@ namespace
 					c_user_cmd ws_probe;
 					int wv      = 0;
 					float w_rvz = 0.f;
-					if ( run_cmd( ws_yaw, ws_wish, ws_probe, wv, w_rvz ) && wv == 1 ) {
+					if ( run_cmd( ws_yaw, ws_wish, ws_probe, wv, w_rvz ) && wv == 1 &&
+					     runner.local->get_velocity( ).length_2d( ) >= base_speed ) {
 						out_cmd = ws_probe;
 						out_vz  = w_rvz;
 					}
@@ -1115,6 +1117,7 @@ namespace
 			const c_vector ro = runner.local->get_abs_origin( );
 			const c_vector rv = runner.local->get_velocity( );
 			if ( !( fl & fl_onground ) && mt == e_move_types::move_type_walk && rv.m_z >= pin - 25.f && rv.m_z <= 35.f &&
+			     ( rv.length_2d( ) > 0.f || v0.length_2d( ) == 0.f ) &&
 			     ro.m_z >= sf.top_z - 2.5f && ro.m_z <= sf.top_z + 3.0f ) {
 				clear_pin_plan( );
 				out_cmd    = probe;
@@ -1126,7 +1129,12 @@ namespace
 		}
 		clear_pin_plan( );
 
-		/* Silent zero-stamina unduck-pin helper: only used after pure airborne pins fail on hk <= 2.05u dead-phase drops. */
+		if ( k_cross < 0 ) {
+			runner.restore( );
+			return false;
+		}
+
+		/* Check the short unduck window on shallow crossings. */
 		const auto try_silent_unduck_pin = [ & ]( ) -> bool {
 			if ( !duck0 || !auto_crouch || !sf.has_flat_top )
 				return false;
@@ -1234,25 +1242,31 @@ namespace
 		/* k_cross == 0: bisect/keep airborne on the crossing tick first. */
 		if ( k_cross == 0 ) {
 			const auto root_restore = [ & ] { runner.restore( ); };
-			bool exact_pin          = false;
-			if ( find_lip_pin( runner, live_cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd, duck0,
-			                   root_restore, 0, sims_used, sim_cap, exact_pin, out_cmd, out_end_vz ) ) {
-				out_pinned = exact_pin && out_end_vz >= pin - 12.f;
-				runner.restore( );
-				return true;
-			}
-			if ( auto_crouch && !budget.expired( ) ) {
-				if ( find_lip_pin( runner, live_cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd, !duck0,
-				                   root_restore, 0, sims_used, sim_cap, exact_pin, out_cmd, out_end_vz ) ) {
-					out_pinned = exact_pin && out_end_vz >= pin - 12.f;
-					runner.restore( );
-					return true;
+			// A simulated miss can still return a usable airborne fallback. Keep it
+			// in reserve while looking for an actual catch in the other stance.
+			bool have_air = false;
+			const auto try_stance = [ & ]( bool duck ) {
+				c_user_cmd candidate = *live_cmd;
+				float vz = 0.f;
+				bool exact = false;
+				if ( !find_lip_pin( runner, live_cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd, duck,
+				                    root_restore, 0, sims_used, sim_cap, exact, candidate, vz ) )
+					return false;
+				if ( exact || !have_air ) {
+					out_cmd = candidate;
+					out_end_vz = vz;
+					out_pinned = exact && vz >= pin - 12.f;
+					have_air = true;
 				}
+				return exact;
+			};
+			if ( !try_stance( duck0 ) && auto_crouch && !budget.expired( ) ) {
+				if ( try_silent_unduck_pin( ) )
+					return true;
+				try_stance( !duck0 );
 			}
-			if ( try_silent_unduck_pin( ) )
-				return true;
 			runner.restore( );
-			return false;
+			return have_air;
 		}
 
 		/* k_cross == 1: arrive at proven lip gap this tick so tick+1 catches an airborne edge-pin. */
@@ -1334,17 +1348,17 @@ namespace
 				return false;
 			};
 
+			// The first stance can exhaust the search before the unduck window.
+			if ( try_silent_unduck_pin( ) )
+				return true;
 			if ( try_arrive_stance( duck0 ) )
 				return true;
 			if ( auto_crouch && !budget.expired( ) && try_arrive_stance( !duck0 ) )
 				return true;
 
-			if ( try_silent_unduck_pin( ) )
-				return true;
-
-			/* Dead-phase fresh jump (hk <= 2.05u): step onto outermost 0.08u of flat top for 1 tick to zero fall speed,
-			   then immediately step off onto the bevel at z = top_z, vz = -6.25. */
-			if ( sf.has_flat_top && ( zc - sf.top_z ) <= 2.05f && v0.m_z > -420.f ) {
+			// Stepping onto the top invokes ground friction. Keep excess speed
+			// airborne and leave the ground recovery for slower approaches.
+			if ( v0.length_2d( ) <= max_spd && sf.has_flat_top && ( zc - sf.top_z ) <= 2.05f && v0.m_z > -420.f ) {
 				const float auth0     = k_acc * max_spd * ( duck0 ? k_duck_crop : 1.f );
 				const float cl_lim_lo = c0 - auth0;
 				const float cl_lim_hi = std::max( c0, std::min( c0 + auth0, 30.f ) );
@@ -1357,9 +1371,9 @@ namespace
 				set_world_move( &sp, ey, ew, duck0 );
 				runner.restore( );
 				runner.step( sp, 0, true );
-				if ( runner.local->get_move_type( ) == e_move_types::move_type_walk &&
+				if ( ( runner.local->get_flags( ) & fl_onground ) && runner.local->get_move_type( ) == e_move_types::move_type_walk &&
 				     runner.local->get_abs_origin( ).m_z >= sf.top_z - 0.5f ) {
-					s_dead_step.until_cmd = live_cmd->m_command_number + 8;
+					s_dead_step.until_cmd = live_cmd->m_command_number + 1;
 					s_dead_step.sf        = sf;
 					s_dead_step.tangent   = tangent;
 					out_cmd               = sp;
@@ -1372,9 +1386,9 @@ namespace
 				set_world_move( &sp, ey, ew, duck0 );
 				runner.restore( );
 				runner.step( sp, 0, true );
-				if ( runner.local->get_move_type( ) == e_move_types::move_type_walk &&
+				if ( ( runner.local->get_flags( ) & fl_onground ) && runner.local->get_move_type( ) == e_move_types::move_type_walk &&
 				     runner.local->get_abs_origin( ).m_z >= sf.top_z - 0.5f ) {
-					s_dead_step.until_cmd = live_cmd->m_command_number + 8;
+					s_dead_step.until_cmd = live_cmd->m_command_number + 1;
 					s_dead_step.sf        = sf;
 					s_dead_step.tangent   = tangent;
 					out_cmd               = sp;
@@ -1931,7 +1945,7 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 
 	if ( armed && ( g_prediction.backup_data.m_flags & fl_onground ) &&
 	     g_prediction.backup_data.m_move_type == e_move_types::move_type_walk && !g_air_stuck_owns_cmd &&
-	     s_dead_step.until_cmd >= cmd->m_command_number && s_dead_step.sf.found ) {
+	     s_dead_step.until_cmd == cmd->m_command_number && s_dead_step.sf.found ) {
 		auto* const col_g = g_ctx.m_local->get_collideable( );
 		const c_vector og = g_prediction.backup_data.m_origin;
 		if ( col_g && std::fabsf( og.m_z - s_dead_step.sf.top_z ) <= 2.5f &&
@@ -1997,7 +2011,11 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 	const bool auto_crouch  = GET_VARIABLE( g_variables.m_les_surf_auto_crouch, bool );
 	surf_surface_t sf       = scan_surf_surface( g_ctx.m_local, o0, v0, range, dt, grav, pin );
 
-	if ( s_next_pin.cmd == cmd->m_command_number && s_mem_lip.found ) {
+	const bool ducked = ( g_prediction.backup_data.m_flags & fl_ducking ) != 0;
+	if ( !auto_crouch && s_next_pin.duck != ducked )
+		clear_pin_plan( );
+	const bool planned = s_next_pin.cmd == cmd->m_command_number && s_mem_lip.found;
+	if ( planned ) {
 		sf = s_mem_lip;
 	} else if ( sf.found && s_mem_lip.found && s_mem_lip.has_flat_top && !sf.has_flat_top &&
 	            ( sf.n_xy.m_x * s_mem_lip.n_xy.m_x + sf.n_xy.m_y * s_mem_lip.n_xy.m_y ) >= 0.90f &&
@@ -2046,7 +2064,8 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 	float f0       = 0.f;
 	float zc       = o0.m_z;
 	const bool has_cross   = crossing_ticks( sf.top_z, o0.m_z, v0.m_z, half_h, pin, dt, k_cross, f0, &zc );
-	const bool catch_phase = o0.m_z > sf.top_z + 0.5f && has_cross && ( !sf.touching || v0.m_z < -45.f );
+	// A planned second command can start within half a unit of the top.
+	const bool catch_phase = planned || ( o0.m_z > sf.top_z + 0.5f && has_cross && ( !sf.touching || v0.m_z < -45.f ) );
 
 	c_user_cmd chosen       = *cmd;
 	chosen.m_view_point.m_y = raw_yaw;
@@ -2058,6 +2077,8 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 	if ( catch_phase ) {
 		took = solve_lip_catch( runner, cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd,
 		                        auto_crouch, k_cross, zc, chosen, pinned, end_vz );
+		if ( !took && planned && !has_cross )
+			took = solve_surf_ride( runner, cmd, sf, tangent, pin, raw_yaw, k_acc, max_spd, auto_crouch, chosen, pinned, end_vz );
 	} else {
 		clear_pin_plan( );
 		took = solve_surf_ride( runner, cmd, sf, tangent, pin, raw_yaw, k_acc, max_spd, auto_crouch, chosen, pinned, end_vz );
