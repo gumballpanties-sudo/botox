@@ -2820,7 +2820,8 @@ void n_misc::impl_t::remove_flash( )
 	const auto spectated = reinterpret_cast< c_base_entity* >(
 		g_interfaces.m_client_entity_list->get_client_entity_from_handle( g_ctx.m_local->get_observer_target_handle( ) ) );
 
-	if ( spectated && spectated != g_ctx.m_local )
+	// target can be a bomb / hostage: smaller than a player, the write lands past its heap block
+	if ( spectated && spectated != g_ctx.m_local && spectated->is_player( ) )
 		spectated->get_flash_max_alpha( ) = max_alpha;
 }
 

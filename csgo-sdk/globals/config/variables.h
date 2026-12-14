@@ -2292,6 +2292,9 @@ namespace n_variables
 
 		ADD_VARIABLE( bool, m_chat_translator, false );
 		ADD_VARIABLE( int, m_chat_translator_language, 0 );
+		ADD_VARIABLE( bool, m_chat_translator_own, false );
+		ADD_VARIABLE( int, m_chat_translator_own_language, 1 );
+		ADD_VARIABLE( std::string, m_chat_translator_own_prefix, "!t" );
 		ADD_VARIABLE( bool, m_chat_images, false );
 		ADD_VARIABLE( bool, m_typing_bubbles, false );
 		ADD_VARIABLE( c_color, m_typing_bubbles_color, c_color( 255, 255, 255, 255 ) );

@@ -290,6 +290,9 @@ bool n_hooks::impl_t::on_attach( )
 	initialise_hook( m_check_for_pure_server_whitelist, g_modules[ ENGINE_DLL ].find_pattern( "8B 0D ? ? ? ? 56 83 B9 ? ? ? ? ? 7E 6E" ),
 	                 &n_detoured_functions::check_for_pure_server_whitelist, "CL_CheckForPureServerWhitelist()" );
 
+	initialise_hook( m_cmd_execute_command, g_modules[ ENGINE_DLL ].find_pattern( "55 8B EC 83 EC 08 53 56 57 8B FA 89 4D FC 8B 1F 85 DB 0F 84" ),
+	                 &n_detoured_functions::cmd_execute_command, "Cmd_ExecuteCommand()" );
+
 	initialise_hook( m_aaa_bypass,
 	                 g_modules[ ENGINE_DLL ].find_pattern(
 						 "56 8B 35 ? ? ? ? FF D6 68 ? ? ? ? 8B C8 8B 10 FF 52 2C 85 C0 75 2B FF D6 68 ? ? ? ? 8B C8 8B 10 FF 52 2C" ),

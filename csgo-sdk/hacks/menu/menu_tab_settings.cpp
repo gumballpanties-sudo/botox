@@ -2330,6 +2330,15 @@ void n_menu::impl_t::tab_misc( )
 				[]( ) {
 					ImGui::Combo( "translate to##chat translator", &GET_VARIABLE( g_variables.m_chat_translator_language, int ),
 					              n_chat_extras::k_language_names );
+
+					ImGui::Checkbox( "translate my own messages prefix", &GET_VARIABLE( g_variables.m_chat_translator_own, bool ) );
+					if ( GET_VARIABLE( g_variables.m_chat_translator_own, bool ) ) {
+						ImGui::Combo( "translate mine to##chat translator", &GET_VARIABLE( g_variables.m_chat_translator_own_language, int ),
+						              n_chat_extras::k_language_names );
+						static char prefix_buffer[ 16 ] = { }; /* short = std::string never reallocs under the game thread */
+						text_buffer_sync( "prefix##chat translator", GET_VARIABLE( g_variables.m_chat_translator_own_prefix, std::string ), prefix_buffer,
+						                  sizeof( prefix_buffer ), "!t" );
+					}
 				},
 				ImVec2( 220.f, -1.f ) );
 		}

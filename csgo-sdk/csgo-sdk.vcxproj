@@ -216,6 +216,7 @@
     <ClCompile Include="hooks\functions\run_command.cpp" />
     <ClCompile Include="hooks\functions\send_datagram.cpp" />
     <ClCompile Include="hooks\functions\send_net_msg.cpp" />
+    <ClCompile Include="hooks\functions\cmd_execute_command.cpp" />
     <ClCompile Include="hooks\functions\svc_msg_voice_data.cpp" />
     <ClCompile Include="hooks\functions\set_image_data_r8g8b8a8.cpp" />
     <ClCompile Include="hooks\functions\wndproc.cpp" />
@@ -476,6 +477,7 @@
     <ClInclude Include="hacks\lagcomp\lagcomp.h" />
     <ClInclude Include="hacks\misc\misc.h" />
     <ClInclude Include="hacks\misc\chat_extras.h" />
+    <ClInclude Include="hacks\misc\chat_send_core.h" />
     <ClInclude Include="hacks\misc\minesweeper.h" />
     <ClInclude Include="hacks\misc\server_browser.h" />
     <ClInclude Include="hacks\misc\names_pure.h" />

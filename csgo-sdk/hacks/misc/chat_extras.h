@@ -16,7 +16,10 @@ namespace n_chat_extras
 	/* CS_UM_SayText (5) / SayText2 (6) raw protobuf from DispatchUserMessage */
 	void on_chat_message( int type, const void* msg, int size );
 
-	/* game thread, every cmd: prints finished lines */
+	/* Cmd_ExecuteCommand: true = your prefixed say, swallowed, translation is sent later */
+	bool on_say( const char* command, const char* args );
+
+	/* game thread, every cmd: sends your translated lines, prints finished ones */
 	void on_create_move( );
 
 	/* push_notice CHAT_TOKEN_RAW: next queued html line */

@@ -1,4 +1,5 @@
 #include "chat_extras.h"
+#include "chat_send_core.h"
 
 #include "../../game/sdk/includes/includes.h"
 #include "../../globals/includes/includes.h"
@@ -29,12 +30,16 @@ namespace
 		std::string m_name;
 		std::string m_text;
 		std::string m_language;
+		bool m_own               = false; /* typed by you, answer goes to s_outbox */
+		bool m_team              = false;
+		std::uint64_t m_typed_ms = 0;
 	};
 
 	std::mutex s_lock;
 	std::deque< job_t > s_jobs;
 	std::deque< std::string > s_finished; // html, filled by the worker
 	std::deque< std::string > s_printing; // html, game thread only, read back in push_notice
+	n_chat_send::outbox_t s_outbox;       // your translated lines, under s_lock
 
 	std::string html_escape( const std::string& in )
 	{
@@ -263,10 +268,8 @@ namespace
 	/* 429 / 403 / quota: hammering a throttled ip only extends the ban; winhttp 12xxx: blocked host = timeout per line */
 	constexpr auto k_cooldown = std::chrono::minutes( 10 );
 
-	bool translate( const job_t& job, std::string& out, std::string& source )
+	bool request( const job_t& job, std::string& out, std::string& source, double& conf )
 	{
-		double conf = 0.0;
-		bool got    = false;
 		for ( auto& backend : s_backends ) {
 			const auto now = std::chrono::steady_clock::now( );
 			if ( now < backend.m_cool_until )
@@ -276,16 +279,21 @@ namespace
 			source.clear( );
 			conf               = 0.0;
 			unsigned long code = 0;
-			if ( backend.m_fn( job, out, source, conf, code ) ) {
-				got = true;
-				break;
-			}
+			if ( backend.m_fn( job, out, source, conf, code ) )
+				return true;
 			if ( code == 429 || code == 403 || code >= 12000 ) {
 				backend.m_cool_until = now + k_cooldown;
 				g_console.print< n_console::log_level::WARNING >( std::format( "TRN: {} cooling 10 min after {}", backend.m_name, code ).c_str( ) );
 			}
 		}
-		if ( !got )
+		return false;
+	}
+
+	/* someone else's line: only when it is worth printing */
+	bool translate( const job_t& job, std::string& out, std::string& source )
+	{
+		double conf = 0.0;
+		if ( !request( job, out, source, conf ) )
 			return false;
 
 		const char* why = out.empty( )                                    ? "empty result"
@@ -315,6 +323,15 @@ namespace
 			}
 
 			std::string translated, source;
+			if ( job.m_own ) {
+				double conf = 0.0;
+				/* no answer: the plain text still goes out */
+				const bool ok = request( job, translated, source, conf ) && !translated.empty( );
+				g_console.print( std::format( "TRN: own {} -> {} '{}'", ok ? "ok" : "FAILED, sent plain", job.m_language, job.m_text.substr( 0, 48 ) ).c_str( ) );
+				std::lock_guard< std::mutex > lock( s_lock );
+				s_outbox.push( ok ? translated : job.m_text, job.m_team, job.m_typed_ms );
+				continue;
+			}
 			if ( translate( job, translated, source ) )
 				push_finished( std::format( R"(<font color="#bdc3c7">{}</font><font color="#7d7d7d"> [{}->{}]: </font><font color="#00ff00">{}</font>)",
 				                            html_escape( job.m_name ), html_escape( lower( source ) ), html_escape( lower( job.m_language ) ),
@@ -465,8 +482,43 @@ void n_chat_extras::on_chat_message( const int type, const void* msg, const int 
 		std::thread( worker ).detach( );
 }
 
+bool n_chat_extras::on_say( const char* command, const char* args )
+{
+	const int kind = n_chat_send::say_kind( command );
+	if ( !kind || !args || !GET_VARIABLE( g_variables.m_chat_translator, bool ) || !GET_VARIABLE( g_variables.m_chat_translator_own, bool ) ||
+	     !g_interfaces.m_engine_client->is_connected_safe( ) )
+		return false;
+
+	const int language = std::clamp( GET_VARIABLE( g_variables.m_chat_translator_own_language, int ), 0,
+	                                 static_cast< int >( std::size( k_language_codes ) ) - 1 );
+
+	std::lock_guard< std::mutex > lock( s_lock );
+	job_t job;
+	if ( !s_outbox.take( args, GET_VARIABLE( g_variables.m_chat_translator_own_prefix, std::string ), job.m_text ) )
+		return false;
+
+	job.m_language = k_language_codes[ language ];
+	job.m_own      = true;
+	job.m_team     = kind == 2;
+	job.m_typed_ms = GetTickCount64( );
+	/* before other players' lines, after your earlier ones */
+	s_jobs.insert( std::find_if( s_jobs.begin( ), s_jobs.end( ), []( const job_t& other ) { return !other.m_own; } ), std::move( job ) );
+
+	if ( !g_worker_alive.exchange( true ) )
+		std::thread( worker ).detach( );
+	return true;
+}
+
 void n_chat_extras::on_create_move( )
 {
+	std::string command;
+	{
+		std::lock_guard< std::mutex > lock( s_lock );
+		command = s_outbox.pop( GetTickCount64( ) );
+	}
+	if ( !command.empty( ) )
+		g_interfaces.m_engine_client->client_cmd_unrestricted( command.c_str( ) );
+
 	if ( !n_interfaces::chat_element )
 		return;
 
