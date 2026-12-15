@@ -8,6 +8,8 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <format>
+#include <limits>
 
 #include "../../game/sdk/includes/includes.h"
 #include "../../globals/includes/includes.h"
@@ -34,6 +36,32 @@ namespace
 	constexpr float k_indicator_lerp_k = 6.f;
 	constexpr float k_clip_min_seconds = 0.2f;
 	constexpr size_t k_clip_history    = 8;
+	constexpr size_t k_frame_limit = ( 128u * 1024u * 1024u ) / sizeof( n_movement_recorder::frame_t );
+	constexpr const char* k_physics_vars[] = { "sv_gravity", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "sv_jump_impulse" };
+
+	n_movement_recorder::physics_t capture_physics( )
+	{
+		n_movement_recorder::physics_t physics;
+		if ( g_interfaces.m_convar ) {
+			for ( const char* name : k_physics_vars ) {
+				if ( const auto var = g_interfaces.m_convar->find_var( name ) ) {
+					const float value = var->get_float( );
+					if ( std::isfinite( value ) )
+						physics.emplace( name, value );
+				}
+			}
+		}
+		return physics;
+	}
+
+	void compare_physics( const n_movement_recorder::physics_t& recorded, const n_movement_recorder::physics_t& current )
+	{
+		for ( const auto& [ name, value ] : recorded ) {
+			const auto it = current.find( name );
+			if ( it != current.end( ) && std::fabs( it->second - value ) > 0.0001f * std::max( 1.f, std::fabs( value ) ) )
+				movement_add_window( 0, std::format( "{}: recorded {:g}, server {:g}", name, value, it->second ) );
+		}
+	}
 
 	std::string sanitize_clip_name( std::string name )
 	{
@@ -170,7 +198,7 @@ namespace
 	}
 
 	/* live = a feature bind was armed or the features changed the cmd: playback flies it again from the raw input */
-	void stamp_live( frame_t& f, const frame_t& raw, const std::uint64_t* keys, const bool armed )
+	void stamp_live( frame_t& f, const frame_t& raw, const std::uint64_t* keys, const std::uint32_t* bind_ids, int bind_count, bool armed )
 	{
 		f.raw_pitch   = raw.view_pitch;
 		f.raw_yaw     = raw.view_yaw;
@@ -180,6 +208,9 @@ namespace
 		f.raw_buttons = raw.buttons;
 		for ( int i = 0; i < 4; ++i )
 			f.keys[ i ] = keys[ i ];
+		f.bind_count = std::clamp( bind_count, -1, frame_t::max_binds );
+		if ( f.bind_count > 0 )
+			std::copy_n( bind_ids, f.bind_count, f.bind_ids );
 		f.live = armed || cmd_changed( f );
 	}
 
@@ -188,6 +219,7 @@ namespace
 		f.strafe_mx   = from.strafe_mx;
 		f.strafe_my   = from.strafe_my;
 		f.live        = from.live;
+		f.baked = from.baked;
 		f.raw_pitch   = from.raw_pitch;
 		f.raw_yaw     = from.raw_yaw;
 		f.raw_forward = from.raw_forward;
@@ -196,6 +228,9 @@ namespace
 		f.raw_buttons = from.raw_buttons;
 		for ( int i = 0; i < 4; ++i )
 			f.keys[ i ] = from.keys[ i ];
+		f.bind_count = std::clamp( from.bind_count, -1, frame_t::max_binds );
+		if ( f.bind_count > 0 )
+			std::copy_n( from.bind_ids, f.bind_count, f.bind_ids );
 	}
 
 	/* cs:go ground accelerate is a speed command ( along wish dir: v -> min( v + step, wish ) ), so ask for the speed that
@@ -294,72 +329,174 @@ void n_movement_recorder::impl_t::ensure_root( )
 		std::filesystem::create_directories( root, ec );
 }
 
+static n_movement_recorder::frame_t read_frame( const json& jf )
+{
+	n_movement_recorder::frame_t f{ };
+	f.view_pitch = jf.value( "vpx", 0.f );
+	f.view_yaw = jf.value( "vpy", 0.f );
+	f.forward = jf.value( "fwd", 0.f );
+	f.side = jf.value( "side", 0.f );
+	f.up = jf.value( "up", 0.f );
+	f.buttons = jf.value( "btn", 0 );
+	f.mouse_dx = static_cast< short >( jf.value( "mdx", 0 ) );
+	f.mouse_dy = static_cast< short >( jf.value( "mdy", 0 ) );
+	f.jetpack = jf.value( "jp", false );
+	f.weapon_def = static_cast< short >( jf.value( "wd", 0 ) );
+	f.weapon_slot = jf.value( "ws", -1 );
+	f.position.m_x = jf.value( "px", 0.f );
+	f.position.m_y = jf.value( "py", 0.f );
+	f.position.m_z = jf.value( "pz", 0.f );
+	f.has_velocity = jf.contains( "vx" );
+	f.velocity.m_x = jf.value( "vx", 0.f );
+	f.velocity.m_y = jf.value( "vy", 0.f );
+	f.velocity.m_z = jf.value( "vz", 0.f );
+	f.has_duck = jf.contains( "da" );
+	f.duck_amount = jf.value( "da", 0.f );
+	f.live = jf.value( "lv", false );
+	f.raw_pitch = jf.value( "rvx", 0.f );
+	f.raw_yaw = jf.value( "rvy", 0.f );
+	f.raw_forward = jf.value( "rf", 0.f );
+	f.raw_side = jf.value( "rs", 0.f );
+	f.raw_up = jf.value( "ru", 0.f );
+	f.raw_buttons = jf.value( "rb", 0 );
+	f.keys[ 0 ] = jf.value( "k0", std::uint64_t{ 0 } );
+	f.keys[ 1 ] = jf.value( "k1", std::uint64_t{ 0 } );
+	f.keys[ 2 ] = jf.value( "k2", std::uint64_t{ 0 } );
+	f.keys[ 3 ] = jf.value( "k3", std::uint64_t{ 0 } );
+	if ( const auto baked = jf.find( "fin" ); baked != jf.end( ) && baked->is_boolean( ) )
+		f.baked = baked->get< bool >( );
+	if ( const auto ids = jf.find( "bids" ); ids != jf.end( ) && ids->is_array( ) ) {
+		f.bind_count = 0;
+		for ( const auto& id : *ids ) {
+			if ( f.bind_count >= frame_t::max_binds )
+				break;
+			if ( id.is_number_unsigned( ) && id.get< std::uint64_t >( ) <= std::numeric_limits< std::uint32_t >::max( ) )
+				f.bind_ids[ f.bind_count++ ] = id.get< std::uint32_t >( );
+		}
+	}
+	f.strafe_mx = jf.value( "smx", 0.f );
+	f.strafe_my = jf.value( "smy", 0.f );
+	return f;
+}
+
+namespace
+{
+	struct clip_reader_t : nlohmann::json_sax< json > {
+		n_movement_recorder::clip_t& clip;
+		std::string field, section;
+		json frame;
+		int depth = 0;
+		bool has_frames = false;
+		bool in_bind_ids = false;
+
+		explicit clip_reader_t( n_movement_recorder::clip_t& out ) : clip( out ) { }
+
+		bool key( std::string& name ) override
+		{
+			if ( depth == 1 )
+				section = name;
+			else if ( depth == 2 || depth == 3 )
+				field = name;
+			return true;
+		}
+
+		bool start_object( size_t ) override
+		{
+			if ( in_bind_ids )
+				return false;
+			if ( depth == 1 && section == "frames" )
+				return false;
+			if ( depth == 2 && section == "frames" ) {
+				if ( clip.frames.size( ) >= k_frame_limit )
+					return false;
+				frame = json::object( );
+			}
+			return ++depth <= 64;
+		}
+
+		bool end_object( ) override
+		{
+			if ( depth == 3 && section == "frames" )
+				clip.frames.push_back( read_frame( frame ) );
+			--depth;
+			return true;
+		}
+
+		bool start_array( size_t ) override
+		{
+			if ( in_bind_ids )
+				return false;
+			if ( !depth || ( depth == 2 && section == "frames" ) )
+				return false;
+			if ( depth == 1 && section == "frames" ) {
+				if ( has_frames )
+					return false;
+				has_frames = true;
+			}
+			if ( depth == 3 && section == "frames" && field == "bids" ) {
+				frame[ "bids" ] = json::array( );
+				in_bind_ids = true;
+			}
+			return ++depth <= 64;
+		}
+
+		bool end_array( ) override
+		{
+			if ( depth == 4 )
+				in_bind_ids = false;
+			--depth;
+			return true;
+		}
+
+		bool scalar( const json& value )
+		{
+			if ( in_bind_ids && depth == 4 ) {
+				auto& ids = frame[ "bids" ];
+				if ( !value.is_number_unsigned( ) || value.get< std::uint64_t >( ) > std::numeric_limits< std::uint32_t >::max( ) || ids.size( ) >= frame_t::max_binds )
+					return false;
+				ids.push_back( value );
+				return true;
+			}
+			if ( depth == 1 && section == "map" )
+				clip.map = value.get< std::string >( );
+			else if ( depth == 1 && section == "tick" )
+				clip.tickrate = value.get< int >( );
+			else if ( depth == 2 && section == "physics" && value.is_number( ) ) {
+				const float setting = value.get< float >( );
+				if ( std::isfinite( setting ) && std::find( std::begin( k_physics_vars ), std::end( k_physics_vars ), field ) != std::end( k_physics_vars ) )
+					clip.physics[ field ] = setting;
+			} else if ( section == "frames" ) {
+				if ( depth < 3 )
+					return false;
+				if ( depth == 3 && field != "bids" )
+					frame[ field ] = value;
+			}
+			return true;
+		}
+
+		bool null( ) override { return scalar( nullptr ); }
+		bool boolean( bool value ) override { return scalar( value ); }
+		bool number_integer( number_integer_t value ) override { return scalar( value ); }
+		bool number_unsigned( number_unsigned_t value ) override { return scalar( value ); }
+		bool number_float( number_float_t value, const std::string& ) override { return scalar( value ); }
+		bool string( std::string& value ) override { return scalar( value ); }
+		bool parse_error( size_t, const std::string&, const nlohmann::detail::exception& ) override { return false; }
+	};
+}
+
 static bool read_clip_from_file( const std::filesystem::path& file_path, n_movement_recorder::clip_t& clip_out )
 {
 	std::ifstream in( file_path );
-	if ( !in.good( ) )
-		return false;
-	if ( in.peek( ) == std::ifstream::traits_type::eof( ) )
-		return false;
-
-	json j;
+	clip_reader_t reader( clip_out );
 	try {
-		in >> j;
+		if ( !in || !json::sax_parse( in, &reader ) || !reader.has_frames )
+			return false;
 	} catch ( ... ) {
 		return false;
 	}
 
-	if ( !j.is_object( ) || !j.contains( "frames" ) || !j[ "frames" ].is_array( ) )
-		return false;
-
-	try {
-		clip_out.frames.clear( );
-		clip_out.map          = j.value( "map", std::string{ } );
-		clip_out.tickrate     = j.value( "tick", 64 );
-		clip_out.filename     = file_path.filename( ).string( );
-		clip_out.display_name = file_path.stem( ).string( );
-
-		for ( const auto& jf : j[ "frames" ] ) {
-			n_movement_recorder::frame_t f{ };
-			f.view_pitch   = jf.value( "vpx", 0.f );
-			f.view_yaw     = jf.value( "vpy", 0.f );
-			f.forward      = jf.value( "fwd", 0.f );
-			f.side         = jf.value( "side", 0.f );
-			f.up           = jf.value( "up", 0.f );
-			f.buttons      = jf.value( "btn", 0 );
-			f.mouse_dx     = static_cast< short >( jf.value( "mdx", 0 ) );
-			f.mouse_dy     = static_cast< short >( jf.value( "mdy", 0 ) );
-			f.jetpack      = jf.value( "jp", false );
-			f.weapon_def   = static_cast< short >( jf.value( "wd", 0 ) );
-			f.weapon_slot  = jf.value( "ws", -1 );
-			f.position.m_x = jf.value( "px", 0.f );
-			f.position.m_y = jf.value( "py", 0.f );
-			f.position.m_z = jf.value( "pz", 0.f );
-			f.has_velocity = jf.contains( "vx" );
-			f.velocity.m_x = jf.value( "vx", 0.f );
-			f.velocity.m_y = jf.value( "vy", 0.f );
-			f.velocity.m_z = jf.value( "vz", 0.f );
-			f.has_duck     = jf.contains( "da" );
-			f.duck_amount  = jf.value( "da", 0.f );
-			f.live         = jf.value( "lv", false );
-			f.raw_pitch    = jf.value( "rvx", 0.f );
-			f.raw_yaw      = jf.value( "rvy", 0.f );
-			f.raw_forward  = jf.value( "rf", 0.f );
-			f.raw_side     = jf.value( "rs", 0.f );
-			f.raw_up       = jf.value( "ru", 0.f );
-			f.raw_buttons  = jf.value( "rb", 0 );
-			f.keys[ 0 ]    = jf.value( "k0", std::uint64_t{ 0 } );
-			f.keys[ 1 ]    = jf.value( "k1", std::uint64_t{ 0 } );
-			f.keys[ 2 ]    = jf.value( "k2", std::uint64_t{ 0 } );
-			f.keys[ 3 ]    = jf.value( "k3", std::uint64_t{ 0 } );
-			f.strafe_mx    = jf.value( "smx", 0.f );
-			f.strafe_my    = jf.value( "smy", 0.f );
-			clip_out.frames.emplace_back( std::move( f ) );
-		}
-	} catch ( ... ) {
-		return false;
-	}
-
+	clip_out.filename = file_path.filename( ).string( );
+	clip_out.display_name = file_path.stem( ).string( );
 	if ( clip_out.map.empty( ) ) {
 		const auto sp = clip_out.display_name.find( ' ' );
 		if ( sp != std::string::npos )
@@ -369,67 +506,82 @@ static bool read_clip_from_file( const std::filesystem::path& file_path, n_movem
 	return true;
 }
 
-/* tmp + rename: a crash or full disk mid write never leaves a half .mr */
+static json write_frame( const n_movement_recorder::frame_t& f )
+{
+	json jf;
+	jf[ "vpx" ] = f.view_pitch;
+	jf[ "vpy" ] = f.view_yaw;
+	jf[ "fwd" ] = f.forward;
+	jf[ "side" ] = f.side;
+	jf[ "up" ] = f.up;
+	jf[ "btn" ] = f.buttons;
+	jf[ "mdx" ] = static_cast< int >( f.mouse_dx );
+	jf[ "mdy" ] = static_cast< int >( f.mouse_dy );
+	jf[ "jp" ] = f.jetpack;
+	jf[ "wd" ] = static_cast< int >( f.weapon_def );
+	jf[ "ws" ] = f.weapon_slot;
+	jf[ "px" ] = f.position.m_x;
+	jf[ "py" ] = f.position.m_y;
+	jf[ "pz" ] = f.position.m_z;
+	if ( f.has_velocity ) {
+		jf[ "vx" ] = f.velocity.m_x;
+		jf[ "vy" ] = f.velocity.m_y;
+		jf[ "vz" ] = f.velocity.m_z;
+	}
+	if ( f.has_duck )
+		jf[ "da" ] = f.duck_amount;
+	if ( f.live || f.baked ) {
+		static const char* const k_key_names[ 4 ] = { "k0", "k1", "k2", "k3" };
+		jf[ "lv" ] = true;
+		jf[ "rvx" ] = f.raw_pitch;
+		jf[ "rvy" ] = f.raw_yaw;
+		jf[ "rf" ] = f.raw_forward;
+		jf[ "rs" ] = f.raw_side;
+		jf[ "ru" ] = f.raw_up;
+		jf[ "rb" ] = f.raw_buttons;
+		for ( int i = 0; i < 4; ++i ) {
+			if ( f.keys[ i ] )
+				jf[ k_key_names[ i ] ] = f.keys[ i ];
+		}
+		if ( f.bind_count >= 0 ) {
+			auto& ids = jf[ "bids" ] = json::array( );
+			for ( int i = 0; i < std::min( f.bind_count, frame_t::max_binds ); ++i )
+				ids.push_back( f.bind_ids[ i ] );
+		}
+		if ( f.strafe_mx != 0.f || f.strafe_my != 0.f ) {
+			jf[ "smx" ] = f.strafe_mx;
+			jf[ "smy" ] = f.strafe_my;
+		}
+	}
+	if ( f.baked )
+		jf[ "fin" ] = true;
+	return jf;
+}
+
 static bool write_clip_to_file( const std::filesystem::path& file_path, const n_movement_recorder::clip_t& clip )
 {
-	json j;
-	j[ "map" ]    = clip.map;
-	j[ "tick" ]   = clip.tickrate;
-	j[ "frames" ] = json::array( );
-	for ( const auto& f : clip.frames ) {
-		json jf;
-		jf[ "vpx" ]  = f.view_pitch;
-		jf[ "vpy" ]  = f.view_yaw;
-		jf[ "fwd" ]  = f.forward;
-		jf[ "side" ] = f.side;
-		jf[ "up" ]   = f.up;
-		jf[ "btn" ]  = f.buttons;
-		jf[ "mdx" ]  = static_cast< int >( f.mouse_dx );
-		jf[ "mdy" ]  = static_cast< int >( f.mouse_dy );
-		jf[ "jp" ]   = f.jetpack;
-		jf[ "wd" ]   = static_cast< int >( f.weapon_def );
-		jf[ "ws" ]   = f.weapon_slot;
-		jf[ "px" ]   = f.position.m_x;
-		jf[ "py" ]   = f.position.m_y;
-		jf[ "pz" ]   = f.position.m_z;
-		jf[ "vx" ]   = f.velocity.m_x;
-		jf[ "vy" ]   = f.velocity.m_y;
-		jf[ "vz" ]   = f.velocity.m_z;
-		if ( f.has_duck )
-			jf[ "da" ] = f.duck_amount;
-		if ( f.live ) {
-			static const char* const k_key_names[ 4 ] = { "k0", "k1", "k2", "k3" };
-			jf[ "lv" ]  = true;
-			jf[ "rvx" ] = f.raw_pitch;
-			jf[ "rvy" ] = f.raw_yaw;
-			jf[ "rf" ]  = f.raw_forward;
-			jf[ "rs" ]  = f.raw_side;
-			jf[ "ru" ]  = f.raw_up;
-			jf[ "rb" ]  = f.raw_buttons;
-			for ( int i = 0; i < 4; ++i )
-				if ( f.keys[ i ] )
-					jf[ k_key_names[ i ] ] = f.keys[ i ];
-			if ( f.strafe_mx != 0.f || f.strafe_my != 0.f ) {
-				jf[ "smx" ] = f.strafe_mx;
-				jf[ "smy" ] = f.strafe_my;
-			}
-		}
-		j[ "frames" ].push_back( jf );
-	}
-
 	auto tmp = file_path;
 	tmp += ".tmp";
-	{
+	std::error_code ec;
+	try {
 		std::ofstream out( tmp, std::ios::trunc );
-		if ( !out.good( ) )
-			return false;
-		out << j.dump( );
+		out.exceptions( std::ios::badbit | std::ios::failbit );
+		out << "{\"map\":" << json( clip.map ) << ",\"tick\":" << clip.tickrate;
+		if ( !clip.physics.empty( ) )
+			out << ",\"physics\":" << json( clip.physics );
+		out << ",\"frames\":[";
+		for ( size_t i = 0; i < clip.frames.size( ); ++i ) {
+			if ( i )
+				out.put( ',' );
+			out << write_frame( clip.frames[ i ] );
+		}
+		out << "]}";
 		out.close( );
-		if ( out.fail( ) )
-			return false;
+	} catch ( ... ) {
+		std::filesystem::remove( tmp, ec );
+		return false;
 	}
 
-	std::error_code ec;
 	std::filesystem::rename( tmp, file_path, ec );
 	if ( ec ) {
 		std::filesystem::remove( tmp, ec );
@@ -466,7 +618,15 @@ void n_movement_recorder::impl_t::refresh_clips( const bool only_if_changed )
 		return;
 	m_clips_stamp = hash;
 
+	const auto filename_at = [ & ]( int index ) -> std::string {
+		return index >= 0 && index < static_cast< int >( m_clips.size( ) ) ? m_clips[ index ].filename : std::string{ };
+	};
+	const auto selected = filename_at( m_selected_clip );
+	const auto editing = filename_at( m_editor_clip_index );
+	close_start_picker( );
 	m_clips.clear( );
+	m_selected_clip = -1;
+	m_editor_clip_index = -1;
 
 	for ( const auto& path : files ) {
 		clip_t c{ };
@@ -474,17 +634,20 @@ void n_movement_recorder::impl_t::refresh_clips( const bool only_if_changed )
 			continue;
 		if ( !m_current_map.empty( ) && !c.map.empty( ) && c.map != m_current_map )
 			continue;
+		const int index = static_cast< int >( m_clips.size( ) );
+		if ( c.filename == selected )
+			m_selected_clip = index;
+		if ( m_editor_open && c.filename == editing )
+			m_editor_clip_index = index;
 		m_clips.emplace_back( std::move( c ) );
 	}
 
-	if ( m_selected_clip >= static_cast< int >( m_clips.size( ) ) )
-		m_selected_clip = -1;
-	if ( m_editor_clip_index >= static_cast< int >( m_clips.size( ) ) )
+	if ( m_editor_clip_index < 0 )
 		m_editor_open = false;
 }
 
 /* ponytail: json write under m_clips_mutex, a menu save of a 300 s 128 tick clip stalls create_move that long; copy + write unlocked if it bites */
-bool n_movement_recorder::impl_t::save_frames( const std::vector< frame_t >& frames, const char* kind, std::string* saved_as )
+bool n_movement_recorder::impl_t::save_frames( const std::vector< frame_t >& frames, const physics_t& physics, const char* kind, std::string* saved_as )
 {
 	std::scoped_lock lock( m_clips_mutex );
 
@@ -506,6 +669,7 @@ bool n_movement_recorder::impl_t::save_frames( const std::vector< frame_t >& fra
 	clip_t c{ };
 	c.map          = m_current_map;
 	c.tickrate     = server_tickrate( );
+	c.physics      = physics;
 	c.display_name = m_current_map + " " + kind + " " + date_buf;
 	c.frames       = frames;
 
@@ -549,12 +713,14 @@ void n_movement_recorder::impl_t::clip_tick( const frame_t& f, const bool can_st
 		if ( const float jump = f.position.dist_to( last.position ); jump > reach ) {
 			botox_dbg_log( "REC: clip teleport %.1fu, session closed\n", jump );
 			finish_clip( );
+			return;
 		}
 	}
 
 	if ( !m_clip_active ) {
 		if ( !can_start )
 			return;
+		m_clip_physics = capture_physics( );
 		m_clip_active      = true;
 		m_clip_rolled      = false;
 		m_clip_still_ticks = 0;
@@ -587,6 +753,7 @@ bool n_movement_recorder::impl_t::finish_clip( )
 
 	if ( kept ) {
 		buffered_clip_t c{ };
+		c.physics = std::move( m_clip_physics );
 		c.frames.assign( m_clip_session.begin( ), m_clip_session.begin( ) + static_cast< std::ptrdiff_t >( keep ) );
 		c.rolled = m_clip_rolled;
 		m_clip_history.push_front( std::move( c ) );
@@ -634,7 +801,7 @@ void n_movement_recorder::impl_t::save_buffered( const size_t index )
 		movement_add_window( 0, std::string( "clip hit max length, starts moving: replay may drift" ) );
 
 	std::string name;
-	if ( save_frames( c.frames, "Clip", &name ) )
+	if ( save_frames( c.frames, c.physics, "Clip", &name ) )
 		c.saved_as = name;
 }
 
@@ -653,9 +820,16 @@ void n_movement_recorder::impl_t::delete_clip( size_t index )
 		return;
 	std::error_code ec;
 	std::filesystem::remove( get_root_path( ) / m_clips[ index ].filename, ec );
+	if ( ec ) {
+		movement_add_window( 0, "couldn't delete \"" + m_clips[ index ].filename + "\"" );
+		return;
+	}
+	close_start_picker( );
 	m_clips.erase( m_clips.begin( ) + index );
-	if ( m_selected_clip >= static_cast< int >( m_clips.size( ) ) )
+	if ( m_selected_clip == static_cast< int >( index ) )
 		m_selected_clip = -1;
+	else if ( m_selected_clip > static_cast< int >( index ) )
+		--m_selected_clip;
 	if ( m_editor_clip_index == static_cast< int >( index ) )
 		m_editor_open = false;
 	else if ( m_editor_clip_index > static_cast< int >( index ) )
@@ -684,7 +858,7 @@ void n_movement_recorder::impl_t::rename_clip( size_t index, const std::string& 
 		std::error_code exists_ec;
 		if ( ec && std::filesystem::exists( old_path, exists_ec ) ) {
 			movement_add_window( 0, "couldn't rename \"" + clip.filename + "\"" );
-			return;
+			return false;
 		}
 	}
 
@@ -699,6 +873,7 @@ void n_movement_recorder::impl_t::open_clip_editor( size_t index )
 	if ( index >= m_clips.size( ) || m_clips[ index ].frames.empty( ) )
 		return;
 
+	close_start_picker( );
 	m_editor_open                 = true;
 	m_editor_ignore_enter_release = true;
 	m_editor_clip_index           = static_cast< int >( index );
@@ -740,6 +915,43 @@ void n_movement_recorder::impl_t::apply_clip_editor( )
 	movement_add_window( 0, "edited \"" + old_filename + "\" to \"" + m_clips[ m_editor_clip_index ].filename + "\"" );
 }
 
+void n_movement_recorder::impl_t::close_start_picker( )
+{
+	m_picker_open = false;
+	m_start_choices.clear( );
+	m_start_choice = 0;
+}
+
+void n_movement_recorder::impl_t::choose_start( bool from_menu )
+{
+	const auto& origin = g_prediction.backup_data.m_origin;
+	m_start_choices.clear( );
+	for ( size_t i = 0; i < m_clips.size( ); ++i ) {
+		const auto& clip = m_clips[ i ];
+		if ( playable( clip ) && origin.dist_to( clip.frames.front( ).position ) < k_start_radius )
+			m_start_choices.push_back( i );
+	}
+	if ( m_start_choices.empty( ) ) {
+		movement_add_window( 0, "no compatible route start nearby" );
+		return;
+	}
+	std::sort( m_start_choices.begin( ), m_start_choices.end( ), [ & ]( size_t a, size_t b ) {
+		const float da = origin.dist_to( m_clips[ a ].frames.front( ).position );
+		const float db = origin.dist_to( m_clips[ b ].frames.front( ).position );
+		return da == db ? m_clips[ a ].filename < m_clips[ b ].filename : da < db;
+	} );
+	const auto selected = std::find( m_start_choices.begin( ), m_start_choices.end( ), static_cast< size_t >( m_selected_clip ) );
+	m_start_choice = selected == m_start_choices.end( ) ? 0 : static_cast< int >( selected - m_start_choices.begin( ) );
+	if ( m_start_choices.size( ) == 1 || ( from_menu && selected != m_start_choices.end( ) ) ) {
+		const size_t index = m_start_choices[ m_start_choice ];
+		close_start_picker( );
+		play_clip( index );
+	} else {
+		m_editor_open = false;
+		m_picker_open = true;
+	}
+}
+
 bool n_movement_recorder::impl_t::play_clip( size_t index )
 {
 	std::scoped_lock lock( m_clips_mutex );
@@ -759,6 +971,8 @@ bool n_movement_recorder::impl_t::play_clip( size_t index )
 	if ( g_prediction.backup_data.m_origin.dist_to( c.frames[ 0 ].position ) >= k_start_radius )
 		return false;
 
+	m_play_physics      = capture_physics( );
+	compare_physics( c.physics, m_play_physics );
 	m_play_frames       = c.frames;
 	m_active_route_name = c.display_name;
 	m_selected_clip     = static_cast< int >( index );
@@ -779,6 +993,9 @@ bool n_movement_recorder::impl_t::play_clip( size_t index )
 	/* no live frame ( old clip ) = the old replay: binds follow the keyboard, every cmd re-laid */
 	const int live  = static_cast< int >( std::count_if( c.frames.begin( ), c.frames.end( ), [ ]( const frame_t& f ) { return f.live; } ) );
 	m_play_has_live = live > 0;
+	m_play_has_baked = std::any_of( c.frames.begin( ), c.frames.end( ), [ ]( const frame_t& frame ) {
+		return frame.baked;
+	} );
 	m_play_live     = 0;
 
 	botox_dbg_log( "REC: play %s ticks=%d live=%d dist=%.2f yaw=%d in=%.2f out=%.2f\n", c.filename.c_str( ), static_cast< int >( c.frames.size( ) ), live,
@@ -791,6 +1008,7 @@ bool n_movement_recorder::impl_t::play_clip( size_t index )
 void n_movement_recorder::impl_t::reset_all( )
 {
 	std::scoped_lock lock( m_clips_mutex );
+	m_pending_cmd = nullptr;
 	force_stop( );
 	m_recording = false;
 	drop_clip_session( );
@@ -839,6 +1057,7 @@ void n_movement_recorder::impl_t::force_stop( bool keep_played )
 
 	const bool was_playing = m_playing;
 	const size_t played    = m_play_idx;
+	close_start_picker( );
 
 	if ( was_playing )
 		botox_dbg_log( "REC: end idx=%d/%d drift max=%.3f first>1u=%d take=%d live=%d\n", static_cast< int >( played ),
@@ -850,15 +1069,18 @@ void n_movement_recorder::impl_t::force_stop( bool keep_played )
 	m_play_idx       = 0;
 	m_approach_ticks = 0;
 	m_cmd_live       = false;
+	m_play_has_baked = false;
 
 	/* take over: ticks really sent ( m_play_capture ) seed the clipper session; go on recording only if opted in */
 	if ( keep_played && was_playing && !m_play_capture.empty( ) ) {
 		const bool rec = GET_VARIABLE( g_variables.m_movement_rec_take_over_rec, bool );
 		if ( rec ) {
+			m_recording_physics = m_play_physics;
 			m_recording_frames = m_play_capture;
 			m_recording        = true;
 		}
 		if ( GET_VARIABLE( g_variables.m_movement_rec_clipper, bool ) ) {
+			m_clip_physics = m_play_physics;
 			m_clip_session.assign( m_play_capture.begin( ), m_play_capture.end( ) );
 			m_clip_active      = true;
 			m_clip_rolled      = false;
@@ -938,10 +1160,15 @@ void n_movement_recorder::impl_t::capture_user_input( c_user_cmd* cmd )
 	m_user_move_mask      = cmd->m_buttons & ( in_forward | in_back | in_moveleft | in_moveright | in_jump | in_duck );
 
 	m_feat_keys[ 0 ] = m_feat_keys[ 1 ] = m_feat_keys[ 2 ] = m_feat_keys[ 3 ] = 0ull;
-	m_feat_armed                                                               = false;
+	m_feat_bind_count = 0;
+	m_feat_bind_overflow = false;
+	m_feat_armed      = false;
 	m_cmd_mouse_x = m_cmd_mouse_y = 0.f;
-	m_cmd_live = m_playing && m_play_idx < m_play_frames.size( ) && m_play_frames[ m_play_idx ].live && GET_VARIABLE( g_variables.m_movement_rec, bool );
+	m_cmd_live = m_playing && m_play_idx < m_play_frames.size( ) && m_play_frames[ m_play_idx ].live && !m_play_frames[ m_play_idx ].baked && GET_VARIABLE( g_variables.m_movement_rec, bool );
+	m_pending_cmd = nullptr;
 	sync_binds( );
+	if ( m_playing && m_play_idx < m_play_frames.size( ) && m_play_frames[ m_play_idx ].baked )
+		apply_playback( cmd );
 }
 
 void n_movement_recorder::impl_t::begin_cmd( c_user_cmd* cmd )
@@ -988,41 +1215,73 @@ bool n_movement_recorder::impl_t::in_feat_scope( ) const
 	return m_feat_thread.load( ) == GetCurrentThreadId( );
 }
 
-/* -1 = ask the keyboard. approach / raw frame = nothing was armed there; live frame = the recorded key, style 0 = on */
-int n_movement_recorder::impl_t::bind_play( const int key, const int style ) const
+/* -1 = ask the keyboard, 0 = off, 1 = on. old clips only have the key bitmap */
+int n_movement_recorder::impl_t::bind_play( const key_bind_t& bind ) const
 {
 	const int state = m_bind_state.load( );
 	if ( state < 0 || !m_bind_force.load( ) )
 		return -1;
 	if ( state == 0 )
 		return 0;
-	if ( style != 1 && style != 2 )
+	if ( bind.m_key_style != 1 && bind.m_key_style != 2 )
 		return 1;
+	const int count = m_bind_count.load( );
+	if ( bind.m_id && count >= 0 ) {
+		for ( int i = 0; i < count; ++i ) {
+			if ( m_bind_ids[ i ].load( ) == bind.m_id )
+				return 1;
+		}
+		return 0;
+	}
+	if ( bind.m_id && m_play_has_baked )
+		return -1;
+	const int key = bind.m_key;
 	return key > 0 && key < 256 && ( ( m_bind_keys[ key >> 6 ].load( ) >> ( key & 63 ) ) & 1ull ) ? 1 : 0;
 }
 
-void n_movement_recorder::impl_t::bind_note( const int key, const int style )
+void n_movement_recorder::impl_t::bind_note( const key_bind_t& bind )
 {
 	m_feat_armed = true;
-	if ( ( style == 1 || style == 2 ) && key > 0 && key < 256 )
+	const int key = bind.m_key;
+	if ( ( bind.m_key_style == 1 || bind.m_key_style == 2 ) && key > 0 && key < 256 )
 		m_feat_keys[ key >> 6 ] |= 1ull << ( key & 63 );
+
+	if ( !bind.m_id )
+		return;
+	auto* end = m_feat_bind_ids + m_feat_bind_count;
+	if ( std::find( m_feat_bind_ids, end, bind.m_id ) != end )
+		return;
+	if ( m_feat_bind_count < frame_t::max_binds )
+		m_feat_bind_ids[ m_feat_bind_count++ ] = bind.m_id;
+	else
+		m_feat_bind_overflow = true;
 }
 
 /* state of the frame this cmd sends; the tick after the last frame is the player's again */
 void n_movement_recorder::impl_t::sync_binds( )
 {
 	const bool frame = m_playing && m_play_idx < m_play_frames.size( ) && GET_VARIABLE( g_variables.m_movement_rec, bool );
-	if ( frame )
+	if ( frame ) {
+		const auto& f = m_play_frames[ m_play_idx ];
 		for ( int i = 0; i < 4; ++i )
-			m_bind_keys[ i ] = m_play_frames[ m_play_idx ].keys[ i ];
-	m_bind_force = m_play_has_live;
-	m_bind_state = frame ? ( m_play_frames[ m_play_idx ].live ? 1 : 0 ) : m_wish_to_start ? 0 : -1;
+			m_bind_keys[ i ] = f.keys[ i ];
+		const int count = f.bind_count < 0 ? -1 : std::clamp( f.bind_count, 0, frame_t::max_binds );
+		m_bind_count = count;
+		if ( count >= 0 ) {
+			for ( int i = 0; i < count; ++i )
+				m_bind_ids[ i ] = f.bind_ids[ i ];
+		}
+	} else {
+		m_bind_count = -1;
+	}
+	m_bind_force = m_play_has_live || m_play_has_baked;
+	m_bind_state = frame ? ( m_play_frames[ m_play_idx ].live && !m_play_frames[ m_play_idx ].baked ? 1 : 0 ) : m_wish_to_start ? 0 : -1;
 }
 
 /* movement fix keeps the cmd's world wish dir under the sent view; same view = untouched, bit exact */
-void n_movement_recorder::impl_t::playback_view( c_user_cmd* cmd, const c_angle& own ) const
+void n_movement_recorder::impl_t::playback_view( c_user_cmd* cmd, const c_angle& own, const size_t index ) const
 {
-	const c_angle view = camera_locked( ) ? camera_at( m_play_idx, now_real( ) ) : own;
+	const c_angle view = camera_locked( ) ? camera_at( index, now_real( ) ) : own;
 	if ( view.m_x == cmd->m_view_point.m_x && view.m_y == cmd->m_view_point.m_y )
 		return;
 	start_movement_fix( cmd );
@@ -1039,17 +1298,23 @@ void n_movement_recorder::impl_t::apply_playback( c_user_cmd* cmd, const bool re
 	if ( relay && m_cmd_live )
 		return;
 
-	const c_angle backup_view = cmd->m_view_point;
-	const frame_t& f          = m_play_frames[ m_play_idx ];
-	f.replay( cmd );
+	replay_frame( cmd, m_play_idx );
 	if ( m_cmd_live ) {
-		cmd->m_view_point.m_x = f.raw_pitch;
-		cmd->m_view_point.m_y = f.raw_yaw;
-		cmd->m_forward_move   = f.raw_forward;
-		cmd->m_side_move      = f.raw_side;
-		cmd->m_up_move        = f.raw_up;
-		cmd->m_buttons        = ( cmd->m_buttons & ~k_move_mask ) | ( f.raw_buttons & k_move_mask );
+		const auto& frame = m_play_frames[ m_play_idx ];
+		cmd->m_view_point.m_x = frame.raw_pitch;
+		cmd->m_view_point.m_y = frame.raw_yaw;
+		cmd->m_forward_move = frame.raw_forward;
+		cmd->m_side_move = frame.raw_side;
+		cmd->m_up_move = frame.raw_up;
+		cmd->m_buttons = ( cmd->m_buttons & ~k_move_mask ) | ( frame.raw_buttons & k_move_mask );
 	}
+}
+
+void n_movement_recorder::impl_t::replay_frame( c_user_cmd* cmd, const size_t index ) const
+{
+	const c_angle backup_view = cmd->m_view_point;
+	const frame_t& f = m_play_frames[ index ];
+	f.replay( cmd );
 
 	if ( GET_VARIABLE( g_variables.m_movement_rec_force_weapon, bool ) ) {
 		cmd->m_weapon_select   = 0;
@@ -1057,8 +1322,8 @@ void n_movement_recorder::impl_t::apply_playback( c_user_cmd* cmd, const bool re
 		select_weapon( cmd, f );
 	}
 
-	if ( !m_cmd_live )
-		playback_view( cmd, backup_view );
+	if ( f.baked || !m_cmd_live )
+		playback_view( cmd, backup_view, index );
 }
 
 /* smooth end: offset eases to 0, spin decelerates to a stop over the last n seconds */
@@ -1111,12 +1376,18 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 	const unsigned requests = m_requests.exchange( 0u );
 
 	std::scoped_lock lock( m_clips_mutex );
+	m_record_pushed = false;
+	m_capture_pushed = false;
+	m_clip_pushed = false;
+	m_sent_frame = -1;
+	m_pending_cmd = cmd;
 
 	if ( !GET_VARIABLE( g_variables.m_movement_rec, bool ) ) {
-		if ( m_playing || m_wish_to_start || m_recording || m_clip_active )
+		if ( m_playing || m_wish_to_start || m_recording || m_clip_active || m_picker_open )
 			reset_all( );
 		if ( !m_clip_history.empty( ) )
 			clear_clip_history( );
+		m_pending_cmd = nullptr;
 		return;
 	}
 
@@ -1176,12 +1447,17 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 		const bool keep = !user_moved || m_cmd_live;
 		if ( keep && m_playing && m_play_idx < m_play_frames.size( ) )
 			stop_idx = static_cast< int >( m_play_idx );
+		m_sent_frame = stop_idx;
 		force_stop( true );
-		if ( !keep )
+		if ( !keep ) {
 			m_user_input.replay( cmd );
+			m_sent_frame = -1;
+		}
 	}
 
 	if ( start_rec && !owns_cmd( ) && !m_recording ) {
+		close_start_picker( );
+		m_recording_physics = capture_physics( );
 		m_recording_frames.clear( );
 		m_recording = true;
 		movement_add_window( 0, std::string( "recording" ) );
@@ -1199,45 +1475,30 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 
 	if ( save ) {
 		m_recording = false;
-		save_frames( m_recording_frames, "Route" );
+		save_frames( m_recording_frames, m_recording_physics, "Route" );
 	}
 
 	const bool clipper = GET_VARIABLE( g_variables.m_movement_rec_clipper, bool );
 	if ( clip && clipper )
 		save_clip( );
 
-	if ( start_play && !m_recording && !owns_cmd( ) ) {
-		const c_vector& cur_origin = g_prediction.backup_data.m_origin;
-		size_t target_idx          = static_cast< size_t >( -1 );
-
-		if ( m_selected_clip >= 0 && m_selected_clip < static_cast< int >( m_clips.size( ) ) && playable( m_clips[ m_selected_clip ] ) &&
-		     cur_origin.dist_to( m_clips[ m_selected_clip ].frames[ 0 ].position ) < k_start_radius ) {
-			target_idx = static_cast< size_t >( m_selected_clip );
-		} else {
-			float best_dist = k_start_radius;
-			for ( size_t i = 0; i < m_clips.size( ); ++i ) {
-				if ( m_clips[ i ].frames.empty( ) )
-					continue;
-				const float d = cur_origin.dist_to( m_clips[ i ].frames[ 0 ].position );
-				if ( d < best_dist && ( playable( m_clips[ i ] ) || target_idx == static_cast< size_t >( -1 ) ) ) {
-					target_idx = i;
-					best_dist  = d;
-				}
-			}
+	if ( m_picker_open ) {
+		if ( stop_play || start_play || !g_ctx.m_is_window_focused )
+			close_start_picker( );
+		else if ( requests & action_pick_start ) {
+			const size_t index = m_start_choices[ m_start_choice ];
+			close_start_picker( );
+			if ( !play_clip( index ) )
+				movement_add_window( 0, "route start no longer available" );
 		}
-
-		if ( target_idx != static_cast< size_t >( -1 ) )
-			play_clip( target_idx );
-		else
-			movement_add_window( 0, std::string( "no route start nearby" ) );
-	}
+	} else if ( start_play && !stop_play && !m_recording && !owns_cmd( ) )
+		choose_start( ( requests & action_start_play ) != 0 );
 
 	if ( m_wish_to_start && !m_play_frames.empty( ) ) {
 		const frame_t& first    = m_play_frames.front( );
 		const auto& pre         = g_prediction.backup_data;
 		const c_vector& cur_pos = pre.m_origin;
 		const c_vector delta    = first.position - cur_pos;
-		const float dist        = cur_pos.dist_to( first.position );
 		const float dist_2d     = delta.length_2d( );
 		const bool grounded     = ( pre.m_flags & e_flags::fl_onground ) != 0;
 
@@ -1263,8 +1524,8 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 		const float give_up_ticks = k_approach_give_up * static_cast< float >( server_tickrate( ) );
 		const bool timed_out      = static_cast< float >( ++m_approach_ticks ) > give_up_ticks;
 		/* standing on it: a start mid stride ( old p steer crossed the spot at up to 130 u/s ) replays from the wrong speed */
-		const bool exact    = dist_2d <= k_pos_close_eps && std::fabs( delta.m_z ) <= 1.f && grounded && pre.m_velocity.length( ) < 1.f && duck_ok;
-		const bool at_start = exact || ( timed_out && dist < 1.f );
+		const bool in_position = dist_2d <= k_pos_close_eps && std::fabs( delta.m_z ) <= 1.f;
+		const bool at_rest = pre.m_velocity.length( ) < 1.f;
 
 		/* weapon sets max speed: start only once the recorded one is out */
 		bool weapon_ok = true;
@@ -1274,16 +1535,28 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 			weapon_ok              = select_weapon( cmd, first );
 		}
 
-		if ( at_start && weapon_ok ) {
+		const char* waiting_for = nullptr;
+		if ( !grounded )
+			waiting_for = "ground";
+		else if ( !in_position )
+			waiting_for = "position";
+		else if ( !at_rest )
+			waiting_for = "speed";
+		else if ( !duck_ok )
+			waiting_for = "duck";
+		else if ( !weapon_ok )
+			waiting_for = "weapon";
+
+		if ( !waiting_for ) {
 			m_wish_to_start           = false;
 			m_playing                 = true;
 			m_play_idx                = 0;
 			m_route_render_start_time = g_interfaces.m_global_vars_base->m_current_time;
-			botox_dbg_log( "REC: start %s dist=%.3f v=%.2f duck=%.2f/%.2f approach=%d wpn=%d\n", exact ? "exact" : "INEXACT", dist,
+			botox_dbg_log( "REC: start dist=%.3f v=%.2f duck=%.2f/%.2f approach=%d wpn=%d\n", delta.length( ),
 			               pre.m_velocity.length( ), pre.m_duck_amount, first.duck_amount, m_approach_ticks, static_cast< int >( first.weapon_def ) );
-		} else if ( timed_out && !at_start ) {
-			botox_dbg_log( "REC: approach gave up dist=%.2f dz=%.2f v=%.2f duck_ok=%d\n", dist, delta.m_z, pre.m_velocity.length( ), duck_ok ? 1 : 0 );
-			movement_add_window( 0, std::string( "couldn't reach route start" ) );
+		} else if ( timed_out ) {
+			movement_add_window( 0, std::format( "start not ready: {}", waiting_for ) );
+			botox_dbg_log( "REC: approach gave up: %s xy=%.3f dz=%.3f speed=%.3f\n", waiting_for, dist_2d, delta.m_z, pre.m_velocity.length( ) );
 			force_stop( );
 		} else {
 			c_vector wish{ };
@@ -1312,13 +1585,14 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 			botox_dbg_log( "REC: done ticks=%d\n", static_cast< int >( m_play_frames.size( ) ) );
 			force_stop( );
 		} else {
+			m_sent_frame = static_cast< int >( m_play_idx );
 			apply_replay_jetpack( m_play_frames[ m_play_idx ].jetpack );
-			/* live: the features flew the raw input off the real hull, their cmd goes out under the sent view */
 			if ( m_cmd_live ) {
-				playback_view( cmd, c_angle( m_user_input.view_pitch, m_user_input.view_yaw, cmd->m_view_point.m_z ) );
+				playback_view( cmd, c_angle( m_user_input.view_pitch, m_user_input.view_yaw, cmd->m_view_point.m_z ), m_play_idx );
 				++m_play_live;
-			} else
+			} else {
 				apply_playback( cmd );
+			}
 			++m_play_idx;
 			m_step_realtime = now_real( );
 		}
@@ -1335,7 +1609,9 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 	else if ( stop_idx >= 0 )
 		copy_live( f, m_play_frames[ stop_idx ] );
 	else if ( !flown && !owns_cmd( ) ) {
-		stamp_live( f, m_user_input, m_feat_keys, m_feat_armed );
+		stamp_live( f, m_user_input, m_feat_keys, m_feat_bind_ids, m_feat_bind_count, m_feat_armed );
+		if ( m_feat_bind_overflow )
+			f.bind_count = -1;
 		f.strafe_mx = m_cmd_mouse_x;
 		f.strafe_my = m_cmd_mouse_y;
 	}
@@ -1343,6 +1619,7 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 	/* frame m_play_idx - 1 went out this tick: its recorded start pos vs ours = desync */
 	if ( m_playing && m_play_idx > 0 ) {
 		m_play_capture.push_back( f );
+		m_capture_pushed = true;
 		const size_t idx  = m_play_idx - 1;
 		const float drift = f.position.dist_to( m_play_frames[ idx ].position );
 		m_play_max_drift  = std::max( m_play_max_drift, drift );
@@ -1360,10 +1637,67 @@ void n_movement_recorder::impl_t::on_create_move( c_user_cmd* cmd )
 	else {
 		const bool input = move_input( cmd );
 		clip_tick( f, input && at_rest( true ), !input && at_rest( false ) );
+		m_clip_pushed = m_clip_active && !m_clip_session.empty( );
 	}
 
-	if ( m_recording )
-		m_recording_frames.push_back( f );
+	if ( m_recording ) {
+		if ( m_recording_frames.size( ) < k_frame_limit ) {
+			m_recording_frames.push_back( f );
+			m_record_pushed = true;
+		}
+		if ( m_recording_frames.size( ) >= k_frame_limit ) {
+			m_recording = false;
+			movement_add_window( 0, "route reached the frame limit, ready to save" );
+		}
+	}
+}
+
+void n_movement_recorder::impl_t::finish_cmd( c_user_cmd* cmd )
+{
+	if ( !cmd )
+		return;
+
+	std::scoped_lock lock( m_clips_mutex );
+	const bool current = m_pending_cmd == cmd;
+	const bool record = m_record_pushed;
+	const bool capture = m_capture_pushed;
+	const bool clip = m_clip_pushed;
+	const int sent_frame = m_sent_frame;
+	m_record_pushed = false;
+	m_capture_pushed = false;
+	m_clip_pushed = false;
+	m_sent_frame = -1;
+	m_pending_cmd = nullptr;
+
+	if ( !current )
+		return;
+
+	const auto stamp = [ & ]( frame_t& frame ) {
+		frame.view_pitch = cmd->m_view_point.m_x;
+		frame.view_yaw = cmd->m_view_point.m_y;
+		frame.forward = cmd->m_forward_move;
+		frame.side = cmd->m_side_move;
+		frame.up = cmd->m_up_move;
+		frame.buttons = cmd->m_buttons;
+		frame.mouse_dx = cmd->m_mouse_delta_x;
+		frame.mouse_dy = cmd->m_mouse_delta_y;
+		frame.baked = true;
+		if ( sent_frame < 0 && frame.bind_count >= 0 ) {
+			frame.bind_count = m_feat_bind_overflow ? -1 : m_feat_bind_count;
+			if ( frame.bind_count > 0 )
+				std::copy_n( m_feat_bind_ids, frame.bind_count, frame.bind_ids );
+			frame.live = frame.live || m_feat_armed;
+		}
+	};
+
+	if ( sent_frame >= 0 && static_cast< size_t >( sent_frame ) < m_play_frames.size( ) && m_play_frames[ sent_frame ].baked )
+		replay_frame( cmd, static_cast< size_t >( sent_frame ) );
+	if ( record && !m_recording_frames.empty( ) )
+		stamp( m_recording_frames.back( ) );
+	if ( capture && !m_play_capture.empty( ) )
+		stamp( m_play_capture.back( ) );
+	if ( clip && m_clip_active && !m_clip_session.empty( ) )
+		stamp( m_clip_session.back( ) );
 }
 
 void n_movement_recorder::impl_t::on_frame_stage( int stage )
@@ -1507,7 +1841,7 @@ void n_movement_recorder::impl_t::render_route_preview( )
 	if ( m_point_progress.size( ) != m_clips.size( ) )
 		m_point_progress.assign( m_clips.size( ), 1.f );
 
-	const bool enter_pressed = !m_editor_open && !g_menu.m_opened && !g_input.keys_blocked( ) && g_input.is_key_released( VK_RETURN );
+	const bool enter_pressed = !m_editor_open && !m_picker_open && !g_menu.m_opened && !g_input.keys_blocked( ) && g_input.is_key_released( VK_RETURN );
 
 	for ( size_t i = 0; i < m_clips.size( ); ++i ) {
 		const auto& route = m_clips[ i ];
@@ -1739,6 +2073,43 @@ void n_movement_recorder::impl_t::render_indicator( )
 	ImGui::PopStyleVar( );
 }
 
+void n_movement_recorder::impl_t::render_start_picker( )
+{
+	if ( !m_picker_open )
+		return;
+	std::scoped_lock lock( m_clips_mutex );
+	if ( m_start_choices.empty( ) )
+		return;
+
+	const ImVec2 display = ImGui::GetIO( ).DisplaySize;
+	ImGui::SetNextWindowPos( ImVec2( display.x * 0.5f, display.y * 0.6f ), ImGuiCond_Appearing, ImVec2( 0.5f, 0.f ) );
+	ImGui::SetNextWindowSizeConstraints( ImVec2( 250.f, 0.f ), ImVec2( 360.f, FLT_MAX ) );
+	ImGui::Begin( "botox-recorder-picker", nullptr, panel_flags( ) | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNavInputs );
+	panel_chrome( "select route" );
+	ImGui::SetCursorPosY( 30.f );
+	const bool focused = g_ctx.m_is_window_focused && ImGui::IsWindowFocused( ImGuiFocusedFlags_RootAndChildWindows );
+	const int count = static_cast< int >( m_start_choices.size( ) );
+	const int step = focused ? ImGui::IsKeyPressed( ImGuiKey_DownArrow ) - ImGui::IsKeyPressed( ImGuiKey_UpArrow ) : 0;
+	m_start_choice = std::clamp( m_start_choice + step, 0, count - 1 );
+	if ( ImGui::BeginListBox( "##nearby", ImVec2( -1.f, ImGui::GetTextLineHeightWithSpacing( ) * std::min( count, 8 ) + 6.f ) ) ) {
+		for ( int row = 0; row < count; ++row ) {
+			const auto& clip = m_clips[ m_start_choices[ row ] ];
+			ImGui::PushID( row );
+			if ( ImGui::Selectable( clip.display_name.c_str( ), row == m_start_choice ) )
+				m_start_choice = row;
+			if ( row == m_start_choice && step )
+				ImGui::SetScrollHereY( );
+			ImGui::PopID( );
+		}
+		ImGui::EndListBox( );
+	}
+	if ( ImGui::Button( "play", ImVec2( -1.f, 15.f ) ) || ( focused && ImGui::IsKeyReleased( ImGuiKey_Enter ) ) )
+		request( action_pick_start );
+	if ( ImGui::Button( "cancel", ImVec2( -1.f, 15.f ) ) || ( focused && ImGui::IsKeyReleased( ImGuiKey_Escape ) ) )
+		close_start_picker( );
+	ImGui::End( );
+}
+
 void n_movement_recorder::impl_t::render_clip_editor( )
 {
 	if ( !m_editor_open )
@@ -1798,6 +2169,7 @@ void n_movement_recorder::impl_t::on_end_scene( )
 		return;
 
 	render_clip_editor( );
+	render_start_picker( );
 	render_clipper_box( );
 	render_indicator( );
 }

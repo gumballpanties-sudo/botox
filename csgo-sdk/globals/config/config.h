@@ -2,6 +2,7 @@
 #include <any>
 #include <deque>
 #include <filesystem>
+#include <type_traits>
 #include <vector>
 
 #include "../../dependencies/fnv1a/fnv1a.h"
@@ -19,6 +20,10 @@ struct variable_object_t {
 	variable_object_t( const char* name, const unsigned int name_hash, const unsigned int type_hash, std::any&& default_value )
 		: m_name( name ), m_name_hash( name_hash ), m_type_hash( type_hash ), m_value( std::move( default_value ) ), m_default( m_value )
 	{
+		if ( auto* bind = std::any_cast< key_bind_t >( &m_value ) ) {
+			bind->m_id = name_hash;
+			m_default = *bind;
+		}
 	}
 
 	~variable_object_t( ) = default;
@@ -38,6 +43,8 @@ struct variable_object_t {
 	template< typename T >
 	void set( T value )
 	{
+		if constexpr ( std::is_same_v< T, key_bind_t > )
+			value.m_id = m_name_hash;
 		m_value.emplace< T >( value );
 	}
 

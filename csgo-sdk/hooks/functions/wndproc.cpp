@@ -27,6 +27,15 @@ long __stdcall n_detoured_functions::wndproc( HWND window, unsigned int message,
 	const n_ctx::hook_scope_t hook_scope_guard;
 	if ( g_ctx.m_unloading.load( std::memory_order_relaxed ) )
 		return pass_to_game( );
+	if ( g_movement_recorder.m_picker_open && g_render.m_initialised && ( message == WM_KEYDOWN || message == WM_KEYUP ) &&
+	     ( wide_param == VK_UP || wide_param == VK_DOWN || wide_param == VK_RETURN || wide_param == VK_ESCAPE ) ) {
+		if ( message == WM_KEYUP && g_input.is_key_down( wide_param ) ) {
+			g_input.on_wndproc( message, wide_param, long_param );
+			g_input.is_key_released( wide_param );
+		}
+		ImGui_ImplWin32_WndProcHandler( window, message, wide_param, long_param );
+		return 1L;
+	}
 
 	n_cod4_hud::on_key( message, wide_param );
 	n_urt_hud::on_key( message, wide_param );
@@ -50,7 +59,7 @@ long __stdcall n_detoured_functions::wndproc( HWND window, unsigned int message,
 	if ( g_input.is_key_released( g_menu.menu_key( ) ) )
 		g_menu.m_opened = !g_menu.m_opened;
 
-	const bool imgui_input = g_menu.m_opened || point_menu_is_opened( ) || g_movement_recorder.m_editor_open;
+	const bool imgui_input = g_menu.m_opened || point_menu_is_opened( ) || g_movement_recorder.m_editor_open || g_movement_recorder.m_picker_open;
 
 	g_interfaces.m_input_system->enable_input( !imgui_input );
 

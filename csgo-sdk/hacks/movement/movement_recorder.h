@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 
 class c_user_cmd;
 struct ImDrawList;
+struct key_bind_t;
 
 namespace n_movement_recorder
 {
@@ -33,6 +35,7 @@ namespace n_movement_recorder
 		c_vector velocity{ };
 		/* live replay: raw = cmd before any movement feature, keys = feature binds down ( vk bitmap ) */
 		bool live         = false;
+		bool baked        = false;
 		float raw_pitch   = 0.f;
 		float raw_yaw     = 0.f;
 		float raw_forward = 0.f;
@@ -40,6 +43,9 @@ namespace n_movement_recorder
 		float raw_up      = 0.f;
 		int raw_buttons   = 0;
 		std::uint64_t keys[ 4 ]{ };
+		static constexpr int max_binds = 16;
+		std::uint32_t bind_ids[ max_binds ]{ };
+		int bind_count = -1;
 		/* mouse auto strafe type 2 ate this cmd: never reaches the cmd */
 		float strafe_mx = 0.f;
 		float strafe_my = 0.f;
@@ -50,11 +56,14 @@ namespace n_movement_recorder
 		void replay( c_user_cmd* cmd ) const;
 	};
 
+	using physics_t = std::map< std::string, float >;
+
 	struct clip_t {
 		std::string filename;
 		std::string display_name;
 		std::string map;
 		int tickrate = 64;
+		physics_t physics;
 		std::vector< frame_t > frames;
 
 		std::string label( ) const
@@ -66,6 +75,7 @@ namespace n_movement_recorder
 	/* one finished clipper session: first move ( from standing ) until standing for the stop delay */
 	struct buffered_clip_t {
 		std::vector< frame_t > frames;
+		physics_t physics;
 		bool rolled = false; /* hit max length, front cut: frame 0 is moving */
 		std::string saved_as;
 	};
@@ -78,6 +88,7 @@ namespace n_movement_recorder
 		action_stop_play  = 1u << 4,
 		action_clear      = 1u << 5,
 		action_clip       = 1u << 6,
+		action_pick_start = 1u << 7,
 	};
 
 	/* movement feature section of create_move: g_input.check_input inside = a feature bind ( noted / answered by the route ) */
@@ -98,8 +109,10 @@ namespace n_movement_recorder
 		/* game thread only */
 		bool m_recording = false;
 		std::vector< frame_t > m_recording_frames;
+		physics_t m_recording_physics;
 
 		std::deque< frame_t > m_clip_session;
+		physics_t m_clip_physics;
 		bool m_clip_active      = false;
 		bool m_clip_rolled      = false;
 		int m_clip_still_ticks  = 0;
@@ -123,6 +136,7 @@ namespace n_movement_recorder
 		float m_route_render_start_time = 0.f;
 		std::vector< frame_t > m_play_frames;
 		std::string m_active_route_name;
+		physics_t m_play_physics;
 
 		/* m_clips is touched by game thread (cmd, paint) AND render thread (menu, editor): hold this */
 		std::recursive_mutex m_clips_mutex;
@@ -136,6 +150,7 @@ namespace n_movement_recorder
 		std::size_t m_clips_stamp = 0;
 
 		std::string m_current_map;
+		std::atomic< bool > m_picker_open{ false };
 		bool m_replay_jetpack_active       = false;
 		bool m_editor_open                 = false;
 		bool m_editor_ignore_enter_release = false;
@@ -150,15 +165,26 @@ namespace n_movement_recorder
 		/* live replay. atomics: check_input asks from any thread */
 		std::atomic< unsigned long > m_feat_thread{ 0ul };
 		std::uint64_t m_feat_keys[ 4 ]{ };
+		std::uint32_t m_feat_bind_ids[ frame_t::max_binds ]{ };
+		int m_feat_bind_count = 0;
+		bool m_feat_bind_overflow = false;
 		bool m_feat_armed = false;
 		std::atomic< int > m_bind_state{ -1 };
 		std::atomic< bool > m_bind_force{ false };
 		std::atomic< std::uint64_t > m_bind_keys[ 4 ]{ };
+		std::atomic< std::uint32_t > m_bind_ids[ frame_t::max_binds ]{ };
+		std::atomic< int > m_bind_count{ -1 };
 		bool m_cmd_live      = false;
 		bool m_play_has_live = false;
+		bool m_play_has_baked = false;
 		int m_play_live      = 0;
 		float m_cmd_mouse_x  = 0.f;
 		float m_cmd_mouse_y  = 0.f;
+		bool m_record_pushed = false;
+		bool m_capture_pushed = false;
+		bool m_clip_pushed = false;
+		int m_sent_frame = -1;
+		const c_user_cmd* m_pending_cmd = nullptr;
 
 		bool owns_cmd( ) const
 		{
@@ -172,8 +198,8 @@ namespace n_movement_recorder
 		}
 
 		bool in_feat_scope( ) const;
-		int bind_play( int key, int style ) const;
-		void bind_note( int key, int style );
+		int bind_play( const key_bind_t& bind ) const;
+		void bind_note( const key_bind_t& bind );
 		/* auto strafe type 2's eaten mouse: live frame = the route's, else noted for the frame */
 		void strafe_mouse( float& x, float& y );
 
@@ -182,6 +208,7 @@ namespace n_movement_recorder
 		void capture_user_input( c_user_cmd* cmd );
 		void apply_playback( c_user_cmd* cmd, bool relay = false ) const;
 		void on_create_move( c_user_cmd* cmd );
+		void finish_cmd( c_user_cmd* cmd );
 		void on_frame_stage( int stage );
 		void on_paint_traverse( );
 		void on_end_scene( );
@@ -203,14 +230,20 @@ namespace n_movement_recorder
 		bool playable( const clip_t& clip ) const;
 
 	private:
+		std::vector< size_t > m_start_choices;
+		int m_start_choice = 0;
+		void choose_start( bool from_menu );
+		void close_start_picker( );
+		void render_start_picker( );
 		static bool select_weapon( c_user_cmd* cmd, const frame_t& frame );
 		float yaw_offset( size_t idx ) const;
 		c_angle camera_at( size_t idx, float now ) const;
-		void playback_view( c_user_cmd* cmd, const c_angle& own ) const;
+		void playback_view( c_user_cmd* cmd, const c_angle& own, size_t index ) const;
+		void replay_frame( c_user_cmd* cmd, size_t index ) const;
 		void sync_binds( );
 		void check_map_change( );
 		void apply_replay_jetpack( bool active );
-		bool save_frames( const std::vector< frame_t >& frames, const char* kind, std::string* saved_as = nullptr );
+		bool save_frames( const std::vector< frame_t >& frames, const physics_t& physics, const char* kind, std::string* saved_as = nullptr );
 		void save_clip( );
 		void clip_tick( const frame_t& f, bool can_start, bool still );
 		bool finish_clip( );
