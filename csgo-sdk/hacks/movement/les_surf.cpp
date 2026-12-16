@@ -1,6 +1,7 @@
 #include "movement_internal.h"
 #include "texturebug_common.h"
 #include "texturebug_wallstrafe.h"
+#include "surf_corner.h"
 #include "edgebug.h"
 #include <algorithm>
 #include <cfloat>
@@ -50,8 +51,15 @@ namespace
 		g_interfaces.m_convar->console_color_printf( c_unsigned_char_color( 230, 230, 230, 255 ), "%s", buf );
 	}
 
+	int s_ride_ticks = 0;  /* ticks in a row it owned, for the end line of the log */
+	float s_ride_left = 0.f; /* slope left ahead of the hull on the last of them */
+
 	void ls_lost( const char* reason, const float z, const float vz )
 	{
+		if ( s_ride_ticks > 0 )
+			botox_dbg_log( "LSURF: end %s ticks=%d left=%.1f z=%.1f vz=%.1f: %s", s_ls_state == 3 ? "pin" : s_ls_state == 1 ? "catch" : "ride", s_ride_ticks, s_ride_left, z,
+			               vz, reason );
+		s_ride_ticks = 0;
 		if ( s_ls_state > 0 )
 			ls_con( false, "lost (was %s): %s | z=%.1f vz=%.1f",
 			        s_ls_state == 3 ? "pin" : ( s_ls_state == 1 ? "catch" : "ride" ), reason, z, vz );
@@ -90,6 +98,7 @@ namespace
 		float top_z       = 0.f;
 		float lip_d       = 0.f; // lip_pos_xy dot n_xy
 		int hit_tick      = 0;
+		float entry       = 0.f; // > 0: the fall passes the lip height short of the slope's near end and comes in over that end this many seconds from now
 	};
 
 	struct {
@@ -241,6 +250,39 @@ namespace
 
 		press_closing( sf, c0, c_target, duck, k_acc, out_yaw, out_wish );
 		return false;
+	}
+
+	constexpr float k_turn_share = 0.45f; /* most of your speed the travel turns into the slope before it meets it */
+
+	/* closing past 30 only comes out of turning the travel in */
+	void closing_move( const surf_surface_t& sf, const c_vector& tangent, const c_vector& v, const float c_target, const bool duck, const float k_acc,
+	                   const float max_spd, float& out_yaw, float& out_wish )
+	{
+		const float c0 = closing_vel( sf, v );
+		if ( c_target > 30.f && c_target > c0 + 0.01f )
+			turn_closing( sf, v, c_target - c0, duck, k_acc, out_yaw, out_wish );
+		else
+			make_wallstrafe_move( sf, tangent, v, c_target, duck, k_acc, max_spd, out_yaw, out_wish );
+	}
+
+	/* that closing, and no faster along than this. false = not slower in one press */
+	bool brake_move( const surf_surface_t& sf, const c_vector& tangent, const c_vector& v, const float c_target, const float al_max, const bool duck,
+	                 const float k_acc, const float max_spd, float& out_yaw, float& out_wish )
+	{
+		const float crop = duck ? k_duck_crop : 1.f;
+		const float cap  = 0.98f * k_acc * std::min( k_wish_max * crop, max_spd * crop );
+		const float al0  = v.m_x * tangent.m_x + v.m_y * tangent.m_y;
+		const float into = c_target - closing_vel( sf, v );
+		if ( al0 <= al_max || std::fabsf( into ) >= cap )
+			return false;
+		const float al = al0 - std::min( al0 - al_max, std::sqrtf( cap * cap - into * into ) );
+		const auto out = [ & ]( const float c, const float t ) { return c * -sf.n_xy.m_x + t * tangent.m_x; };
+		const auto oup = [ & ]( const float c, const float t ) { return c * -sf.n_xy.m_y + t * tangent.m_y; };
+		return surf_steer::air_press( v.m_x, v.m_y, out( c_target, al ), oup( c_target, al ), k_acc, max_spd * crop, crop, [ & ]( const float x, const float y ) {
+			out_wish = std::min( std::hypot( x, y ), k_wish_max );
+			out_yaw  = rad2deg( std::atan2f( y, x ) );
+			return true;
+		} );
 	}
 
 	bool crossing_ticks( const float top_z, float z, float vz, const float off, const float pin, const float dt,
@@ -439,16 +481,16 @@ namespace
 
 		const float trace_ext = -( std::min( base_nxy.m_x * trace_mins.m_x, base_nxy.m_x * trace_maxs.m_x ) +
 		                           std::min( base_nxy.m_y * trace_mins.m_y, base_nxy.m_y * trace_maxs.m_y ) );
-		const c_vector surf_pt = is_hull_hit
-		                             ? c_vector( hit_end.m_x - base_nxy.m_x * trace_ext, hit_end.m_y - base_nxy.m_y * trace_ext, hit_end.m_z )
-		                             : hit_end;
+		c_vector surf_pt = is_hull_hit
+		                       ? c_vector( hit_end.m_x - base_nxy.m_x * trace_ext, hit_end.m_y - base_nxy.m_y * trace_ext, hit_end.m_z )
+		                       : hit_end;
 
-		c_vector best_pt = surf_pt;
-		c_vector best_n  = hit_n;
 		float cur_z      = hit_end.m_z;
 		float s_surf     = 0.f;
 		float s_end      = -1.f; /* first sample past the slope */
 		bool seen_surf   = !is_hull_hit;
+		/* a 2u step in climbs 2 nh / nz: past 6u under nz .32, the walk lost the slope there and called that its top */
+		const float up = std::max( 6.f, 2.5f * std::sqrtf( 1.f - hit_n.m_z * hit_n.m_z ) / hit_n.m_z );
 
 		const auto trace_down = [ & ]( const float s, const float z_hi, const float z_lo, trace_t& tr ) {
 			const float x = surf_pt.m_x - base_nxy.m_x * s;
@@ -463,9 +505,32 @@ namespace
 			return hn.m_x * base_nxy.m_x + hn.m_y * base_nxy.m_y >= 0.85f;
 		};
 
+		/* first / last hull width of a slope: the centre is past its end, the lip is read off a column still on it ( else the contact height read as the top ) */
+		if ( is_hull_hit ) {
+			const c_vector mid = surf_pt, tang( -base_nxy.m_y, base_nxy.m_x, 0.f );
+			const float side   = std::max( std::fabsf( tang.m_x * trace_maxs.m_x ) + std::fabsf( tang.m_y * trace_maxs.m_y ), 1.f ) - 0.25f;
+			const auto on      = [ & ]( const float off ) {
+				surf_pt = mid + tang * off;
+				for ( float s = 0.f; s <= 10.f; s += 2.f ) {
+					trace_t tr{ };
+					trace_down( s, cur_z + up, cur_z - 12.f, tr );
+					if ( on_slope( tr ) )
+						return true;
+				}
+				return false;
+			};
+			bool got = on( 0.f );
+			for ( float off = 6.f; !got && off < side + 6.f; off += 6.f )
+				got = on( std::min( off, side ) ) || on( -std::min( off, side ) );
+			if ( !got )
+				surf_pt = mid;
+		}
+		c_vector best_pt = surf_pt;
+		c_vector best_n  = hit_n;
+
 		for ( float s = 0.f; s <= 32.f; s += 2.f ) {
 			trace_t tr{ };
-			trace_down( s, cur_z + 6.f, cur_z - 12.f, tr );
+			trace_down( s, cur_z + up, cur_z - 12.f, tr );
 			if ( !on_slope( tr ) ) {
 				if ( !seen_surf && s <= 10.f && !tr.m_start_solid && !botox_is_ladder_trace( tr ) &&
 				     !( tr.m_fraction < 1.f && tr.m_plane.m_normal.m_z >= k_surf_nz_max ) )
@@ -484,7 +549,7 @@ namespace
 		for ( float lo = s_surf, hi = s_end; s_end >= 0.f && hi - lo > 1e-3f; ) {
 			const float mid = 0.5f * ( lo + hi );
 			trace_t tr{ };
-			trace_down( mid, cur_z + 6.f, cur_z - 12.f, tr );
+			trace_down( mid, cur_z + up, cur_z - 12.f, tr );
 			if ( on_slope( tr ) ) {
 				lo      = mid;
 				cur_z   = tr.m_end.m_z;
@@ -579,47 +644,157 @@ namespace
 		return out.found;
 	}
 
-	bool prop_exists_at( ls_filter_t& filter, const surf_surface_t& sf, const c_vector& xy )
+	/* the hull's reach along the lip, centre to side */
+	float along_ext( const surf_surface_t& sf, const c_vector& maxs )
 	{
-		if ( !sf.found )
-			return false;
-		const c_vector tang( -sf.n_xy.m_y, sf.n_xy.m_x, 0.f );
-		const float along_xy  = xy.m_x * tang.m_x + xy.m_y * tang.m_y;
-		const float along_lip = sf.lip_pos.m_x * tang.m_x + sf.lip_pos.m_y * tang.m_y;
-		const float ds        = along_xy - along_lip;
+		return std::fabsf( sf.n_xy.m_y ) * maxs.m_x + std::fabsf( sf.n_xy.m_x ) * maxs.m_y;
+	}
 
-		const auto probe_pt = [ & ]( const float d_tang, const float d_out ) {
-			const c_vector chk( sf.lip_pos.m_x + tang.m_x * ( ds + d_tang ) + sf.n_xy.m_x * d_out,
-			                    sf.lip_pos.m_y + tang.m_y * ( ds + d_tang ) + sf.n_xy.m_y * d_out, sf.top_z );
+	/* a point of the slope this far along ( -ny, nx ) and this far out from the lip line, looked for around height z. z = where it is */
+	bool slope_at( ls_filter_t& filter, const surf_surface_t& sf, const float along, const float out, float& z )
+	{
+		const float d = sf.lip_d + out;
+		const c_vector p( sf.n_xy.m_x * d - sf.n_xy.m_y * along, sf.n_xy.m_y * d + sf.n_xy.m_x * along, z );
+		trace_t tr{ };
+		ray_t ray( c_vector( p.m_x, p.m_y, p.m_z + 10.f ), c_vector( p.m_x, p.m_y, p.m_z - 22.f ) );
+		g_interfaces.m_engine_trace->trace_ray( ray, mask_playersolid, &filter, &tr );
+		if ( tr.m_start_solid || tr.m_fraction >= 1.f || botox_is_ladder_trace( tr ) || !is_surf_normal( tr.m_plane.m_normal ) )
+			return false;
+		const c_vector hn = horiz_unit( tr.m_plane.m_normal );
+		if ( hn.m_x * sf.n_xy.m_x + hn.m_y * sf.n_xy.m_y < 0.85f )
+			return false;
+		z = tr.m_end.m_z;
+		return true;
+	}
+
+	/* where the slope starts and ends along ( -ny, nx ). one walk a slope. the last few kept: a kept lip slid to where you are can't be walked again */
+	struct slope_run_t {
+		c_vector n_xy = { };
+		float lip_d = 0.f, top = 0.f, a0 = 0.f, a1 = -1.f;
+	};
+	slope_run_t slope_run( ls_filter_t& filter, const surf_surface_t& sf )
+	{
+		constexpr float k_out = 1.5f; /* slopes 10u tall and steep end 4u out */
+		static slope_run_t s_runs[ 4 ];
+		static int s_next = 0;
+		float a           = sf.lip_pos.m_y * sf.n_xy.m_x - sf.lip_pos.m_x * sf.n_xy.m_y;
+		const slope_run_t* same = nullptr;
+		for ( const slope_run_t& r : s_runs ) {
+			if ( r.a1 < r.a0 || std::fabsf( sf.lip_d - r.lip_d ) >= 0.1f || std::fabsf( sf.top_z - r.top ) >= 0.5f ||
+			     sf.n_xy.m_x * r.n_xy.m_x + sf.n_xy.m_y * r.n_xy.m_y <= 0.9999f )
+				continue;
+			if ( a >= r.a0 && a <= r.a1 )
+				return r;
+			const auto off = [ & ]( const slope_run_t& q ) { return std::max( q.a0 - a, a - q.a1 ); };
+			if ( !same || off( r ) < off( *same ) )
+				same = &r;
+		}
+		const float z0 = sf.top_z - k_out * std::sqrtf( 1.f - sf.n.m_z * sf.n.m_z ) / sf.n.m_z;
+		float z        = z0;
+		if ( !slope_at( filter, sf, a, k_out, z ) ) {
+			if ( same )
+				return *same;
+			bool got = false;
+			for ( float off = 8.f; !got && off <= 64.f; off += 8.f ) {
+				for ( const float at : { a + off, a - off } ) {
+					if ( z = z0; !got && slope_at( filter, sf, at, k_out, z ) ) {
+						a   = at;
+						got = true;
+					}
+				}
+			}
+			if ( !got )
+				return { sf.n_xy, sf.lip_d, sf.top_z, a, a };
+		}
+		slope_run_t& run = s_runs[ s_next++ & 3 ];
+		run              = { sf.n_xy, sf.lip_d, sf.top_z, a, a };
+		for ( const float dir : { -1.f, 1.f } ) {
+			float on = 0.f, off = 0.f;
+			z = z0;
+			for ( float s = 12.f; off == 0.f && s <= 600.f; s += 12.f )
+				( slope_at( filter, sf, a + dir * s, k_out, z ) ? on : off ) = s;
+			while ( off - on > 0.2f ) {
+				const float mid = 0.5f * ( on + off );
+				( slope_at( filter, sf, a + dir * mid, k_out, z ) ? on : off ) = mid;
+			}
+			( dir < 0.f ? run.a0 : run.a1 ) = a + dir * on;
+		}
+		return run;
+	}
+
+	/* the slope that goes on around the end of this one, looked for level with your feet: a roof's faces meet on a hip that runs down and out.
+	   off = hull off that face, 0 = on it. outside corners only ( the one inside pair on 12 maps is too steep to hold ) */
+	bool next_slope( ls_filter_t& filter, const surf_surface_t& sf, const c_vector& tangent, const c_vector& o, const float left, const c_vector& mins, const c_vector& maxs,
+	                 surf_surface_t& out, c_vector& out_tangent, float& off, float& facing )
+	{
+		const float z    = o.m_z - 1.f;
+		const float face = sf.lip_d + ( sf.top_z - z ) * sf.n.m_z / std::sqrtf( 1.f - sf.n.m_z * sf.n.m_z ); /* this face, that high */
+		const float at   = o.m_x * tangent.m_x + o.m_y * tangent.m_y;
+		const auto look  = [ & ]( const float in, const float from ) {
+			const float d = face - in;
+			const c_vector a( sf.n_xy.m_x * d + tangent.m_x * ( at + from ), sf.n_xy.m_y * d + tangent.m_y * ( at + from ), z );
+			const c_vector b( sf.n_xy.m_x * d + tangent.m_x * ( at - 40.f ), sf.n_xy.m_y * d + tangent.m_y * ( at - 40.f ), z );
 			trace_t tr{ };
-			ray_t ray( c_vector( chk.m_x, chk.m_y, chk.m_z + 4.f ), c_vector( chk.m_x, chk.m_y, chk.m_z - 28.f ) );
+			ray_t ray( a, b );
 			g_interfaces.m_engine_trace->trace_ray( ray, mask_playersolid, &filter, &tr );
 			if ( tr.m_start_solid || tr.m_fraction >= 1.f || botox_is_ladder_trace( tr ) || !is_surf_normal( tr.m_plane.m_normal ) )
 				return false;
-			const c_vector hn = horiz_unit( tr.m_plane.m_normal );
-			return hn.m_x * sf.n_xy.m_x + hn.m_y * sf.n_xy.m_y >= 0.85f;
+			const c_vector& n = tr.m_plane.m_normal;
+			const c_vector hn = horiz_unit( n );
+			facing            = hn.m_x * tangent.m_x + hn.m_y * tangent.m_y;
+			if ( facing < 0.4f )
+				return false;
+			off = ( o.m_x - tr.m_end.m_x ) * n.m_x + ( o.m_y - tr.m_end.m_y ) * n.m_y + ( o.m_z - tr.m_end.m_z ) * n.m_z +
+			      std::min( n.m_x * mins.m_x, n.m_x * maxs.m_x ) + std::min( n.m_y * mins.m_y, n.m_y * maxs.m_y );
+			find_surf_lip( filter, tr.m_end, n, c_vector{ }, c_vector{ }, mins, maxs, false, out );
+			out_tangent = c_vector( -out.n_xy.m_y, out.n_xy.m_x, 0.f );
+			if ( out_tangent.m_x * sf.n_xy.m_x + out_tangent.m_y * sf.n_xy.m_y > 0.f )
+				out_tangent = out_tangent * -1.f;
+			return true;
 		};
-
-		return probe_pt( 0.f, 4.f ) || probe_pt( 0.f, 7.f ) || probe_pt( 0.f, 2.f ) ||
-		       probe_pt( 8.f, 4.f ) || probe_pt( -8.f, 4.f );
+		const float edge = std::max( left, 0.f );
+		for ( const float in : { 4.f, 14.f } )
+			if ( look( in, edge + 64.f ) || look( in, edge + 16.f ) )
+				return true;
+		return false;
 	}
 
-	bool arrival_prop_ok( ls_filter_t& filter, const surf_surface_t& sf, const c_vector& o0, const c_vector& v0,
-	                      const float half_h, const float pin, const float dt )
+	/* does the fall come down on this slope: over it when the feet pass the lip, or ( out.entry ) lower, in over its near end */
+	bool arrival_ok( ls_filter_t& filter, surf_surface_t& sf, const c_vector& o0, const c_vector& v0, const c_vector& maxs, const float grav, const float pin, const float dt )
 	{
 		if ( !sf.found )
 			return false;
-		if ( o0.m_z <= sf.top_z + 4.f )
-			return prop_exists_at( filter, sf, o0 );
-		int k    = -1;
+		sf.entry = 0.f;
+		int k    = 0;
 		float f0 = 0.f;
-		if ( !crossing_ticks( sf.top_z, o0.m_z, v0.m_z, half_h, pin, dt, k, f0 ) )
+		if ( o0.m_z > sf.top_z + 4.f && !crossing_ticks( sf.top_z, o0.m_z, v0.m_z, maxs.m_z * 0.5f, pin, dt, k, f0 ) )
 			return false;
-		const float ta = ( static_cast< float >( k ) + std::clamp( f0, 0.f, 1.f ) ) * dt;
-		const c_vector arr( o0.m_x + v0.m_x * ta, o0.m_y + v0.m_y * ta, o0.m_z );
-		if ( prop_exists_at( filter, sf, arr ) )
+		const slope_run_t run = slope_run( filter, sf );
+		const float ext = along_ext( sf, maxs ) - 0.5f, lo = run.a0 - ext, hi = run.a1 + ext;
+		const float a0  = o0.m_y * sf.n_xy.m_x - o0.m_x * sf.n_xy.m_y;
+		const float u   = v0.m_y * sf.n_xy.m_x - v0.m_x * sf.n_xy.m_y;
+		const float at  = a0 + u * ( static_cast< float >( k ) + std::clamp( f0, 0.f, 1.f ) ) * dt;
+		if ( ( at >= lo && at <= hi ) || ( k <= 1 && a0 >= lo && a0 <= hi ) )
 			return true;
-		return k <= 1 && prop_exists_at( filter, sf, o0 );
+		const float dist = u > 0.f ? lo - a0 : a0 - hi;
+		if ( dist <= 0.f || std::fabsf( u ) < 30.f || dist > std::fabsf( u ) )
+			return false;
+		const float te = dist / std::fabsf( u );
+		const float ze = o0.m_z + v0.m_z * te - 0.5f * grav * te * te, down = sf.top_z - ze;
+		float z        = ze;
+		if ( down < 0.f || !slope_at( filter, sf, u > 0.f ? run.a0 + 4.f : run.a1 - 4.f, down * sf.n.m_z / std::max( std::sqrtf( 1.f - sf.n.m_z * sf.n.m_z ), 0.1f ), z ) )
+			return false;
+		sf.entry = te;
+		return true;
+	}
+
+	/* a kept lip, slid along to where you are */
+	surf_surface_t slid_lip( const surf_surface_t& lip, const c_vector& o )
+	{
+		surf_surface_t out = lip;
+		const float ds     = ( o.m_y - lip.lip_pos.m_y ) * lip.n_xy.m_x - ( o.m_x - lip.lip_pos.m_x ) * lip.n_xy.m_y;
+		out.lip_pos        = c_vector( lip.lip_pos.m_x - lip.n_xy.m_y * ds, lip.lip_pos.m_y + lip.n_xy.m_x * ds, lip.top_z );
+		return out;
 	}
 
 	surf_surface_t scan_surf_surface( c_base_entity* local, const c_vector& o0, const c_vector& v0,
@@ -633,7 +808,6 @@ namespace
 		ls_filter_t filter( local );
 		const c_vector mins = col->get_obb_mins( );
 		const c_vector maxs = col->get_obb_maxs( );
-		const float half_h  = maxs.m_z * 0.5f;
 
 		/* 1. Immediate hull checks: downward + 8 horizontal sweeps around the player's current box. */
 		trace_t dn{ };
@@ -725,7 +899,7 @@ namespace
 				if ( is_surf_normal( tr.m_plane.m_normal ) ) {
 					find_surf_lip( filter, tr.m_end, tr.m_plane.m_normal, used_mins, used_maxs, mins, maxs, true, out );
 					if ( std::fabsf( lip_gap( out, o0, mins, maxs ) ) <= range &&
-					     arrival_prop_ok( filter, out, o0, v0, half_h, pin, dt ) ) {
+					     arrival_ok( filter, out, o0, v0, maxs, grav, pin, dt ) ) {
 						out.hit_tick = hit_t;
 						return out;
 					}
@@ -736,7 +910,7 @@ namespace
 					if ( probe_flank_around_flat( filter, tr.m_end, mins, maxs, out ) &&
 					     std::fabsf( out.top_z - tr.m_end.m_z ) <= 12.f &&
 					     std::fabsf( lip_gap( out, o0, mins, maxs ) ) <= range &&
-					     arrival_prop_ok( filter, out, o0, v0, half_h, pin, dt ) ) {
+					     arrival_ok( filter, out, o0, v0, maxs, grav, pin, dt ) ) {
 						out.hit_tick = hit_t;
 						return out;
 					}
@@ -774,7 +948,7 @@ namespace
 					ok = probe_flank_around_flat( filter, fr.m_end, mins, maxs, out ) && std::fabsf( out.top_z - fr.m_end.m_z ) <= 40.f;
 				}
 				if ( ok && std::fabsf( lip_gap( out, o0, mins, maxs ) ) <= std::min( range, 64.f ) &&
-				     arrival_prop_ok( filter, out, o0, v0, half_h, pin, dt ) ) {
+				     arrival_ok( filter, out, o0, v0, maxs, grav, pin, dt ) ) {
 					const float d  = std::max( 0.f, o0.m_z - fr.m_end.m_z );
 					const float vd = std::max( 0.f, -v0.m_z );
 					const float t  = ( -vd + std::sqrtf( vd * vd + 2.f * grav * d ) ) / std::max( grav, 1.f );
@@ -788,13 +962,8 @@ namespace
 		/* 4. Airborne fall memory: keep if close laterally and arrival trace confirms same-oriented surf slope. */
 		if ( s_mem_lip.found && o0.m_z >= s_mem_lip.top_z - 36.f &&
 		     std::fabsf( lip_gap( s_mem_lip, o0, mins, maxs ) ) <= std::min( range, 64.f ) &&
-		     arrival_prop_ok( filter, s_mem_lip, o0, v0, half_h, pin, dt ) ) {
-			const c_vector tang( -s_mem_lip.n_xy.m_y, s_mem_lip.n_xy.m_x, 0.f );
-			const float along_o   = o0.m_x * tang.m_x + o0.m_y * tang.m_y;
-			const float along_lip = s_mem_lip.lip_pos.m_x * tang.m_x + s_mem_lip.lip_pos.m_y * tang.m_y;
-			const float ds        = along_o - along_lip;
-			out                   = s_mem_lip;
-			out.lip_pos           = c_vector( s_mem_lip.lip_pos.m_x + tang.m_x * ds, s_mem_lip.lip_pos.m_y + tang.m_y * ds, s_mem_lip.top_z );
+		     arrival_ok( filter, s_mem_lip, o0, v0, maxs, grav, pin, dt ) ) {
+			out                   = slid_lip( s_mem_lip, o0 );
 			const float d         = std::max( 0.f, o0.m_z - out.top_z );
 			const float vd        = std::max( 0.f, -v0.m_z );
 			const float t         = ( -vd + std::sqrtf( vd * vd + 2.f * grav * d ) ) / std::max( grav, 1.f );
@@ -805,7 +974,8 @@ namespace
 		return out;
 	}
 
-	c_vector pick_forward_tangent( const c_vector& n_xy, const c_vector& v0, const float view_yaw, const float user_fwd, const float user_side )
+	/* which way along the slope. steer = your keys say it, also against the travel ( brake, then back ). else the travel, keys only from a stand */
+	c_vector pick_forward_tangent( const c_vector& n_xy, const c_vector& v0, const float view_yaw, const float user_fwd, const float user_side, const bool steer )
 	{
 		c_vector t( -n_xy.m_y, n_xy.m_x, 0.f );
 		const float tl = std::sqrtf( t.m_x * t.m_x + t.m_y * t.m_y );
@@ -822,25 +992,30 @@ namespace
 		bool picked = false;
 		float dot   = 0.f;
 
-		if ( std::fabsf( user_fwd ) > 10.f || std::fabsf( user_side ) > 10.f ) {
+		const float vd = t.m_x * v0.m_x + t.m_y * v0.m_y;
+		if ( !steer && std::fabsf( vd ) > 30.f ) {
+			dot    = vd;
+			picked = true;
+		}
+
+		if ( !picked && ( std::fabsf( user_fwd ) > 10.f || std::fabsf( user_side ) > 10.f ) ) {
 			const float wx = user_fwd * std::cosf( vr ) + user_side * std::sinf( vr );
 			const float wy = user_fwd * std::sinf( vr ) - user_side * std::cosf( vr );
 			const float wl = std::sqrtf( wx * wx + wy * wy );
 			if ( wl > 1.f ) {
 				const float d = t.m_x * ( wx / wl ) + t.m_y * ( wy / wl );
-				if ( std::fabsf( d ) > 0.35f ) {
+				/* the side you already go: held down to 0.2, a view right at the limit must not flip you every tick */
+				const bool same = s_last_tang_time >= 0.f && now_rt - s_last_tang_time < 0.25f && d * ( t.m_x * s_last_tangent.m_x + t.m_y * s_last_tangent.m_y ) > 0.f;
+				if ( std::fabsf( d ) > ( same ? 0.2f : 0.35f ) ) {
 					dot    = d;
 					picked = true;
 				}
 			}
 		}
 
-		if ( !picked ) {
-			const float vd = t.m_x * v0.m_x + t.m_y * v0.m_y;
-			if ( std::fabsf( vd ) > 30.f ) {
-				dot    = vd;
-				picked = true;
-			}
+		if ( !picked && std::fabsf( vd ) > 30.f ) {
+			dot    = vd;
+			picked = true;
 		}
 
 		if ( !picked && s_last_tang_time >= 0.f && now_rt >= s_last_tang_time && now_rt - s_last_tang_time < 0.25f ) {
@@ -897,6 +1072,7 @@ namespace
 	struct slope_t {
 		float nh = 0.f, nz = 0.f, top = 0.f, pin = 0.f, dt = 0.f;
 		float acc = 0.f;    /* u/s of press a tick at friction 1, this stance */
+		float speed = 0.f;  /* xy speed that can turn in while still off the slope, 0 = none */
 
 		struct st_t {
 			float s = 0.f, c = 0.f, vz = 0.f, z = 0.f, fr = 1.f;
@@ -908,8 +1084,11 @@ namespace
 		/* over the lip height the hull must stay outside the lip, else it lands on it */
 		float reach_hi( const st_t& p ) const
 		{
-			const float up  = std::max( p.c, std::min( p.c + acc * p.fr, 30.f ) );
+			float up        = std::max( p.c, std::min( p.c + acc * p.fr, 30.f ) );
 			const float vza = p.vz + pin;
+			/* meeting it faster takes that much off the slide down */
+			if ( speed > 50.f && p.s > 0.5f && p.c < k_turn_share * speed )
+				up = std::max( up, std::min( p.c + std::min( acc * p.fr, 30.f ) * std::sqrtf( 1.f - p.c * p.c / ( speed * speed ) ), k_turn_share * speed ) );
 			if ( p.z <= top + 1e-3f || vza >= 0.f )
 				return up;
 			const float f = ( p.z - top ) / ( -vza * dt );
@@ -976,7 +1155,8 @@ namespace
 	/* the ride off the plane math, proven by 2 sims. false = not a plain slope here ( seam, end, prop edge ): the search below takes it */
 	bool solve_plane_ride( sim_runner_t& runner, const c_user_cmd* live_cmd, const surf_surface_t& lip, const c_vector& tangent_in, const c_vector& mins,
 	                       const c_vector& maxs, const float pin, const float raw_yaw,
-	                       const float k_acc, const float max_spd, const bool auto_crouch, c_user_cmd& out_cmd, bool& out_pinned, float& out_end_vz )
+	                       const float k_acc, const float max_spd, const bool auto_crouch, c_user_cmd& out_cmd, bool& out_pinned, float& out_end_vz,
+	                       const float al_max = FLT_MAX )
 	{
 		const c_vector o0 = g_prediction.backup_data.m_origin;
 		const c_vector v0 = g_prediction.backup_data.m_velocity;
@@ -1023,6 +1203,7 @@ namespace
 		p0.z  = o0.m_z;
 		p0.fr = fr;
 
+		m.speed         = v0.length_2d( );
 		const int ticks = static_cast< int >( 0.375f / dt );
 		const auto acc  = [ & ]( const bool d ) { return k_acc / fr * max_spd * ( d ? k_duck_crop : 1.f ); };
 		bool duck       = duck0;
@@ -1043,6 +1224,11 @@ namespace
 			} else
 				m.acc = acc( true );
 		}
+
+		/* braking or slow: stay level. a climb ends rising = friction 0.25 on the next press = every other tick brakes nothing, and its press
+		   takes the whole 30 u/s air cap = no speed along from a stand */
+		if ( const float al = v0.m_x * tangent.m_x + v0.m_y * tangent.m_y; al > al_max || al < 100.f )
+			want = std::min( want, m.hold( p0 ) );
 
 		/* beside the slope, not on it: only steer in when the press gets there and the slope is still there at that spot */
 		if ( !hit && !above ) {
@@ -1070,7 +1256,8 @@ namespace
 		/* prove it: the sim ends where the math says, and the tick after still has an airborne hold */
 		const auto fly = [ & ]( const float c_target, const slope_t::st_t& from, const c_vector& v, const bool d, const int tick, c_user_cmd& probe ) {
 			float yaw = 0.f, wish = 0.f;
-			make_wallstrafe_move( sf, tangent, v, c_target, d, k_acc / fr * from.fr, max_spd, yaw, wish );
+			if ( al_max == FLT_MAX || !brake_move( sf, tangent, v, c_target, al_max, d, k_acc / fr * from.fr, max_spd, yaw, wish ) )
+				closing_move( sf, tangent, v, c_target, d, k_acc / fr * from.fr, max_spd, yaw, wish );
 			probe                  = *live_cmd;
 			probe.m_view_point.m_y = raw_yaw;
 			set_world_move( &probe, yaw, wish, d );
@@ -1837,11 +2024,55 @@ namespace
 		return false;
 	}
 
+	/* the fall gets to the slope only after the feet pass its lip height: be where its face is at that moment, closing. off the line = the end of
+	   the brush stops you dead, too far out = you land units lower and faster than needed */
+	bool solve_entry( sim_runner_t& runner, const c_user_cmd* live_cmd, const surf_surface_t& sf, const c_vector& tangent, const c_vector& mins, const c_vector& maxs,
+	                  const float grav, const float raw_yaw, const float k_acc, const float max_spd, c_user_cmd& out_cmd, float& out_end_vz )
+	{
+		const c_vector o0 = g_prediction.backup_data.m_origin;
+		const c_vector v0 = g_prediction.backup_data.m_velocity;
+		const bool duck   = ( g_prediction.backup_data.m_flags & fl_ducking ) != 0;
+		const float dt    = g_interfaces.m_global_vars_base->m_interval_per_tick;
+		const float nh    = std::sqrtf( 1.f - sf.n.m_z * sf.n.m_z );
+		const float te    = sf.entry;
+		const float down  = sf.top_z - ( o0.m_z + v0.m_z * te - 0.5f * grav * te * te );
+		const float g_t   = down * sf.n.m_z / nh + 0.25f;
+		const float g     = lip_gap( sf, o0, mins, maxs );
+		const float c0    = closing_vel( sf, v0 );
+		const float a     = k_acc * max_spd * ( duck ? k_duck_crop : 1.f );
+		const float lo = c0 - a, hi = std::max( c0, std::min( c0 + a, 30.f ) );
+
+		/* the last bit of the way in turns onto the face: the line to be on, seconds before the end */
+		const float turn  = 0.8f * std::min( a, 30.f ) / dt;
+		const float c_end = std::clamp( ( grav * te - v0.m_z ) * nh / sf.n.m_z, 20.f, std::max( k_turn_share * v0.length_2d( ), 20.f ) );
+		const auto line_c = [ & ]( const float left ) { return std::max( c_end - turn * std::max( left, 0.f ), 0.f ); };
+		const auto line_g = [ & ]( const float left ) {
+			const float t = std::min( left, c_end / turn );
+			return g_t + c_end * t - 0.5f * turn * t * t;
+		};
+		const float c = line_c( te - dt ) + ls_profile_step( g - line_g( te ), c0 - line_c( te ), 0.75f * a, a, dt );
+		float yaw = 0.f, wish = 0.f;
+		if ( const float need = ( g - line_g( te ) ) / std::max( te, dt ); c <= hi && std::fabsf( need ) > 30.f )
+			turn_closing( sf, v0, std::clamp( need - c0, -30.f, 30.f ), duck, k_acc, yaw, wish );
+		else
+			closing_move( sf, tangent, v0, std::clamp( c, lo, std::max( hi, c0 + 30.f ) ), duck, k_acc, max_spd, yaw, wish );
+		out_cmd                  = *live_cmd;
+		out_cmd.m_view_point.m_y = raw_yaw;
+		set_world_move( &out_cmd, yaw, wish, duck );
+		runner.restore( );
+		c_user_cmd probe = out_cmd;
+		runner.step( probe, 0, true );
+		const bool ok = !( runner.local->get_flags( ) & fl_onground ) && runner.local->get_move_type( ) == e_move_types::move_type_walk;
+		out_end_vz    = runner.local->get_velocity( ).m_z;
+		runner.restore( );
+		return ok;
+	}
+
 	bool solve_surf_ride( sim_runner_t& runner, const c_user_cmd* live_cmd, const surf_surface_t& sf, const c_vector& tangent,
 	                      const c_vector& mins, const c_vector& maxs, const float pin, const float raw_yaw, const float k_acc, const float max_spd, const bool auto_crouch,
-	                      c_user_cmd& out_cmd, bool& out_pinned, float& out_end_vz )
+	                      c_user_cmd& out_cmd, bool& out_pinned, float& out_end_vz, const float al_max = FLT_MAX )
 	{
-		if ( solve_plane_ride( runner, live_cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd, auto_crouch, out_cmd, out_pinned, out_end_vz ) )
+		if ( solve_plane_ride( runner, live_cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd, auto_crouch, out_cmd, out_pinned, out_end_vz, al_max ) )
 			return true;
 		if ( !sf.touching )
 			return false;
@@ -2292,7 +2523,7 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 			ls_lost( ( g_prediction.backup_data.m_flags & fl_onground ) ? "touched ground (fl_onground)" : "movetype/air-stuck",
 			         g_prediction.backup_data.m_origin.m_z, g_prediction.backup_data.m_velocity.m_z );
 		else
-			s_ls_state = 0;
+			ls_lost( "key up", g_prediction.backup_data.m_origin.m_z, g_prediction.backup_data.m_velocity.m_z );
 		s_mem_lip = surf_surface_t{ };
 		clear_pin_plan( );
 		g_les_surf_pin_cmd = -1;
@@ -2331,11 +2562,19 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 	            ( sf.n_xy.m_x * s_mem_lip.n_xy.m_x + sf.n_xy.m_y * s_mem_lip.n_xy.m_y ) >= 0.90f &&
 	            sf.top_z < s_mem_lip.top_z - 0.5f && o0.m_z >= s_mem_lip.top_z - 6.f ) {
 		const bool keep_touch = sf.touching;
-		const c_vector tang( -s_mem_lip.n_xy.m_y, s_mem_lip.n_xy.m_x, 0.f );
-		const float ds = ( o0.m_x - s_mem_lip.lip_pos.m_x ) * tang.m_x + ( o0.m_y - s_mem_lip.lip_pos.m_y ) * tang.m_y;
-		sf             = s_mem_lip;
-		sf.lip_pos     = c_vector( s_mem_lip.lip_pos.m_x + tang.m_x * ds, s_mem_lip.lip_pos.m_y + tang.m_y * ds, s_mem_lip.top_z );
-		sf.touching    = keep_touch;
+		sf                    = slid_lip( s_mem_lip, o0 );
+		sf.touching           = keep_touch;
+		ls_filter_t filter( g_ctx.m_local );
+		arrival_ok( filter, sf, o0, v0, maxs, grav, pin, dt ); /* its entry time is this tick's, not the kept one */
+	} else if ( sf.found && !sf.touching && s_mem_lip.found && sf.n_xy.m_x * s_mem_lip.n_xy.m_x + sf.n_xy.m_y * s_mem_lip.n_xy.m_y < 0.9f ) {
+		/* another face came into view on the way down: only when your travel fits it better than the one you are already lined up for */
+		surf_surface_t kept = slid_lip( s_mem_lip, o0 );
+		ls_filter_t filter( g_ctx.m_local );
+		if ( std::fabsf( closing_vel( kept, v0 ) ) < std::fabsf( closing_vel( sf, v0 ) ) && std::fabsf( lip_gap( kept, o0, mins, maxs ) ) <= range &&
+		     arrival_ok( filter, kept, o0, v0, maxs, grav, pin, dt ) ) {
+			kept.touching = false;
+			sf            = kept;
+		}
 	}
 
 	if ( !sf.found ) {
@@ -2366,8 +2605,78 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 	const float k_acc     = air_accel * dt * std::max( runner.local->get_surface_friction( ), 0.01f );
 	const float max_spd   = ls_max_speed( runner.local );
 
-	const float raw_yaw    = g_ctx.old_view_point.m_y;
-	const c_vector tangent = pick_forward_tangent( sf.n_xy, v0, raw_yaw, m_user_forward_move_raw, m_user_side_move_raw );
+	const float raw_yaw = g_ctx.old_view_point.m_y;
+	const bool steer    = g_input.check_input( &GET_VARIABLE( g_variables.m_les_surf_steer_key, key_bind_t ) );
+	/* the corner ahead on the last ticks: its face, and the way on along it ( you get there with no speed along it to tell ) */
+	static struct {
+		int cmd = -1;
+		c_vector n_xy = { }, tangent = { };
+	} s_corner;
+	if ( steer && s_corner.cmd >= 0 && cmd->m_command_number - s_corner.cmd <= static_cast< int >( 0.25f / dt ) && cmd->m_command_number > s_corner.cmd &&
+	     sf.n_xy.m_x * s_corner.n_xy.m_x + sf.n_xy.m_y * s_corner.n_xy.m_y > 0.95f ) {
+		s_last_tangent   = s_corner.tangent;
+		s_last_tang_time = g_interfaces.m_global_vars_base->m_real_time;
+	}
+	c_vector tangent    = pick_forward_tangent( sf.n_xy, v0, raw_yaw, m_user_forward_move_raw, m_user_side_move_raw, steer );
+
+	/* the end of the slope ahead: around the corner with the steer key, back with turn back on, else off it */
+	float al_max = FLT_MAX, left = 0.f;
+	{
+		static c_vector s_back = { };
+		static int s_back_cmd  = -1;
+		ls_filter_t filter( g_ctx.m_local );
+		const auto along_of = [ & ]( const c_vector& v ) { return v.m_x * tangent.m_x + v.m_y * tangent.m_y; };
+		const auto reach    = [ & ]( const slope_run_t& run ) {
+			const float a = o0.m_y * sf.n_xy.m_x - o0.m_x * sf.n_xy.m_y;
+			return ( tangent.m_x * -sf.n_xy.m_y + tangent.m_y * sf.n_xy.m_x > 0.f ? run.a1 - a : a - run.a0 ) + along_ext( sf, maxs );
+		};
+		const slope_run_t run = slope_run( filter, sf );
+		left                  = reach( run );
+		const bool riding     = sf.touching && run.a1 > run.a0 && !planned && sf.entry <= 0.f && o0.m_z <= sf.top_z + 0.5f;
+		/* u/s a tick left for braking under the press that holds the slope */
+		const float acc   = air_accel * dt * max_spd * ( ducked && !auto_crouch ? k_duck_crop : 1.f );
+		const float hold  = std::min( -2.f * pin * std::sqrtf( 1.f - sf.n.m_z * sf.n.m_z ) / sf.n.m_z, 0.9f * acc );
+		const float brake = 0.85f * std::sqrtf( acc * acc - hold * hold ) / dt;
+		const float speed = along_of( v0 );
+		const float stop  = speed * speed / ( 2.f * brake ) + 2.f * speed * dt;
+		surf_surface_t next;
+		c_vector next_tangent;
+		float off = 0.f, facing = 0.f;
+		if ( riding && steer && speed > -30.f && left < std::max( stop, 0.f ) + 32.f && next_slope( filter, sf, tangent, o0, left, mins, maxs, next, next_tangent, off, facing ) ) {
+			const float slow = 25.f / facing;
+			s_corner         = { cmd->m_command_number, next.n_xy, next_tangent };
+			if ( off >= -0.05f ) {
+				sf             = next;
+				sf.touching    = true;
+				s_mem_lip      = sf;
+				tangent        = next_tangent;
+				s_last_tangent = tangent;
+				botox_dbg_log( "LSURF: corner off=%.2f org=%.2f %.2f %.2f vel=%.1f %.1f", off, o0.m_x, o0.m_y, o0.m_z, v0.m_x, v0.m_y );
+			} else {
+				const float room = std::max( -off / ( std::sqrtf( 1.f - next.n.m_z * next.n.m_z ) * facing ) - speed * dt, 0.f );
+				al_max           = std::sqrtf( slow * slow + 2.f * brake * room );
+			}
+		} else if ( riding && GET_VARIABLE( g_variables.m_les_surf_turn_back, bool ) ) {
+			const bool held = steer && ( std::fabsf( m_user_forward_move_raw ) > 10.f || std::fabsf( m_user_side_move_raw ) > 10.f );
+			if ( !held && s_back_cmd == cmd->m_command_number - 1 && along_of( s_back ) < 0.f )
+				tangent = tangent * -1.f; /* still braking out of the last turn */
+			else if ( !held ) {
+				/* a wall before the slope's end ends it too */
+				trace_t tr{ };
+				ray_t ahead( o0 + sf.n_xy * 0.5f, o0 + sf.n_xy * 0.5f + tangent * ( stop + 8.f ), mins, maxs );
+				g_interfaces.m_engine_trace->trace_ray( ahead, mask_playersolid, &filter, &tr );
+				if ( std::min( left, tr.m_start_solid ? left : tr.m_fraction >= 1.f ? left : tr.m_fraction * ( stop + 8.f ) ) < stop + 1.f ) {
+					tangent = tangent * -1.f;
+					botox_dbg_log( "LSURF: turn back left=%.1f speed=%.1f org=%.2f %.2f %.2f", left, speed, o0.m_x, o0.m_y, o0.m_z );
+				}
+			}
+			if ( !held && along_of( v0 ) < 30.f ) {
+				s_back         = tangent;
+				s_back_cmd     = cmd->m_command_number;
+				s_last_tangent = tangent;
+			}
+		}
+	}
 	const float half_h     = maxs.m_z * 0.5f;
 
 	int k_cross    = -1;
@@ -2384,14 +2693,18 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 	bool catch_mode         = catch_phase;
 	float end_vz            = v0.m_z;
 
-	if ( catch_phase ) {
+	if ( sf.entry > 1.5f * dt && !planned ) {
+		clear_pin_plan( );
+		catch_mode = true;
+		took       = solve_entry( runner, cmd, sf, tangent, mins, maxs, grav, raw_yaw, k_acc, max_spd, chosen, end_vz );
+	} else if ( catch_phase ) {
 		took = solve_lip_catch( runner, cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd,
 		                        auto_crouch, k_cross, zc, chosen, pinned, end_vz );
 		if ( !took && planned && !has_cross )
 			took = solve_surf_ride( runner, cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd, auto_crouch, chosen, pinned, end_vz );
 	} else {
 		clear_pin_plan( );
-		took = solve_surf_ride( runner, cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd, auto_crouch, chosen, pinned, end_vz );
+		took = solve_surf_ride( runner, cmd, sf, tangent, mins, maxs, pin, raw_yaw, k_acc, max_spd, auto_crouch, chosen, pinned, end_vz, al_max );
 	}
 
 	if ( !took ) {
@@ -2452,9 +2765,10 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 		const float now_rt      = g_interfaces.m_global_vars_base->m_real_time;
 		if ( s_last_log < 0.f || now_rt - s_last_log >= 0.25f ) {
 			s_last_log = now_rt;
-			botox_dbg_log( "LSURF: %s pin=%d touch=%d flat=%d kc=%d nz=%.2f top=%.1f z=%.1f vz=%.1f->%.1f",
+			botox_dbg_log( "LSURF: %s pin=%d touch=%d flat=%d kc=%d nz=%.2f top=%.1f z=%.1f vz=%.1f->%.1f gap=%.2f cl=%.1f along=%.1f left=%.0f entry=%.2f steer=%d org=%.3f %.3f",
 			               catch_mode ? "catch" : "ride", pinned ? 1 : 0, sf.touching ? 1 : 0,
-			               sf.has_flat_top ? 1 : 0, k_cross, sf.n.m_z, sf.top_z, o0.m_z, v0.m_z, end_vz );
+			               sf.has_flat_top ? 1 : 0, k_cross, sf.n.m_z, sf.top_z, o0.m_z, v0.m_z, end_vz, lip_gap( sf, o0, mins, maxs ), closing_vel( sf, v0 ),
+			               v0.m_x * tangent.m_x + v0.m_y * tangent.m_y, left, sf.entry, steer ? 1 : 0, o0.m_x, o0.m_y );
 		}
 	}
 
@@ -2463,6 +2777,8 @@ void n_movement::impl_t::les_surf( c_user_cmd* cmd )
 	cmd->m_buttons      = ( cmd->m_buttons & ~( in_forward | in_back | in_moveleft | in_moveright | in_duck | in_speed ) ) |
 	                 ( chosen.m_buttons & ( in_forward | in_back | in_moveleft | in_moveright | in_duck ) );
 
+	++s_ride_ticks;
+	s_ride_left       = left;
 	g_les_surf_owns   = true;
 	g_les_surf_pinned = pinned;
 	if ( pinned )

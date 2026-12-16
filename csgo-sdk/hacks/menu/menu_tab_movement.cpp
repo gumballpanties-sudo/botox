@@ -707,6 +707,9 @@ void n_menu::impl_t::tab_movement( )
 					[ & ]( ) {
 						ImGui::Label( "edge glide keybind" );
 						ImGui::Keybind( "edge glide key", &GET_VARIABLE( g_variables.m_les_surf_key, key_bind_t ) );
+						ImGui::Label( "steer and follow corners" );
+						ImGui::Keybind( "edge glide steer key", &GET_VARIABLE( g_variables.m_les_surf_steer_key, key_bind_t ) );
+						ImGui::Checkbox( "turn back at the end##lsurfturn", &GET_VARIABLE( g_variables.m_les_surf_turn_back, bool ) );
 						ImGui::Checkbox( "auto crouch##lsurfcrouch", &GET_VARIABLE( g_variables.m_les_surf_auto_crouch, bool ) );
 						ImGui::SliderFloat( "scan range##lsurfrange", &GET_VARIABLE( g_variables.m_les_surf_range, float ), 32.f, 384.f, "%.0f u" );
 						ImGui::Checkbox( "visualize##lsurfviz", &GET_VARIABLE( g_variables.m_les_surf_visualize, bool ) );

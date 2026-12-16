@@ -1526,6 +1526,8 @@ namespace n_variables
 		ADD_VARIABLE( float, m_edge_surf_sound_volume, 1.f );
 		ADD_VARIABLE( bool, m_les_surf, false );
 		ADD_VARIABLE( key_bind_t, m_les_surf_key, key_bind_t( 0, 1 ) );
+		ADD_VARIABLE( key_bind_t, m_les_surf_steer_key, key_bind_t( 0, 1 ) );
+		ADD_VARIABLE( bool, m_les_surf_turn_back, false );
 		ADD_VARIABLE( bool, m_les_surf_auto_crouch, true );
 		ADD_VARIABLE( float, m_les_surf_range, 160.f );
 		ADD_VARIABLE( bool, m_les_surf_visualize, false );
