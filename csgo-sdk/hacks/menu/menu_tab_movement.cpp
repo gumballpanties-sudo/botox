@@ -700,6 +700,22 @@ void n_menu::impl_t::tab_movement( )
 					ImVec2( 220.f, -1.f ) );
 			}
 
+			ImGui::Checkbox( "edge glide", &GET_VARIABLE( g_variables.m_les_surf, bool ) );
+			if ( GET_VARIABLE( g_variables.m_les_surf, bool ) ) {
+				ImGui::OptionPopup(
+					"edge glide settings",
+					[ & ]( ) {
+						ImGui::Label( "edge glide keybind" );
+						ImGui::Keybind( "edge glide key", &GET_VARIABLE( g_variables.m_les_surf_key, key_bind_t ) );
+						ImGui::Checkbox( "auto crouch##lsurfcrouch", &GET_VARIABLE( g_variables.m_les_surf_auto_crouch, bool ) );
+						ImGui::SliderFloat( "scan range##lsurfrange", &GET_VARIABLE( g_variables.m_les_surf_range, float ), 32.f, 384.f, "%.0f u" );
+						ImGui::Checkbox( "visualize##lsurfviz", &GET_VARIABLE( g_variables.m_les_surf_visualize, bool ) );
+						ImGui::ColorEdit4( "visualize color##lsurfvizcolor", &GET_VARIABLE( g_variables.m_les_surf_visualize_color, c_color ),
+						                   color_picker_alpha_flags );
+					},
+					ImVec2( 220.f, -1.f ) );
+			}
+
 			ImGui::Checkbox( "pixel surf", &GET_VARIABLE( g_variables.m_pixel_surf, bool ) );
 			if ( GET_VARIABLE( g_variables.m_pixel_surf, bool ) ) {
 				ImGui::OptionPopup(
@@ -1623,7 +1639,7 @@ void n_menu::impl_t::tab_movement( )
 					                       { "edgebug", "pixelsurf", "edgejump", "longjump", "delayhop", "minijump", "jumpbug", "texturebug",
 					                         "airstuck", "wallclimb", "autostrafe", "ps assist", "fireman", "ladder bug", "ladder glide",
 					                         "freelook climb", "fast ladder", "one hop", "auto crouch", "auto bounce", "tung surf", "edge skip", "half sideways",
-					                         "zeus bug", "air freeze", "edge surf", "edge catch", "air align", "backstab", "ladder runboost" },
+					                         "zeus bug", "air freeze", "edge surf", "edge catch", "air align", "backstab", "ladder runboost", "edge glide" },
 					                       GET_VARIABLE( g_variables.m_key_indicators, std::vector< bool > ).size( ) );
 
 						/* per-bind label override; empty = stock label (hint). buffer 16 = 15 chars keeps the

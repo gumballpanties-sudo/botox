@@ -13,6 +13,7 @@ bool edge_surf_latched( const c_user_cmd* cmd );
 bool botox_is_ladder_trace( const trace_t& tr ); /* movement.cpp */
 extern bool HITGODA2;
 extern bool HITGODA3;
+extern bool g_les_surf_owns;
 
 // wc2 ( tools/wc_engine/fl_lab.cpp P57 ): a disp lip lands only from the first 1-2 float positions off the face, so the hull is
 // parked flush every air tick ( tb style press ladder ) and caught by the same ladder, or by a pin just over the lip.
@@ -418,7 +419,7 @@ void n_wall_climb::impl_t::on_create_move( c_user_cmd* cmd )
 	// no yield to a pixel surf latch: wc parks flush, so crease pins come often and a latched ride hung you 27-34 ticks
 	// ( 10-06 22:20 log ). pixel_surf yields to active( ) instead, it runs after wc
 	if ( g_air_stuck_holding || HITGODA || HITGODA2 || HITGODA3 || g_texturebug.m_hit || g_texturebug.m_hs_hit || g_edgebug.m_found ||
-	     edge_surf_latched( cmd ) ) {
+	     edge_surf_latched( cmd ) || g_les_surf_owns ) {
 		m_holding = false;
 		++s_count[ wc_yield ];
 		return;

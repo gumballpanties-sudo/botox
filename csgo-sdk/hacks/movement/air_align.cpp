@@ -456,7 +456,8 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		/* square face: 32 ulps of the wall axis coord ( edge surf's standoff ); pj: inside the lip, a lip is >= k_creep_gap ( 5e-4 ) past the
 		   face ( aa_pj_lip ), a hull further off falls past it. tb: 2 ulps, tb yields its park while we own the cmd and its ladder pins from
 		   there ( lab 11 points: rise pin dead past 4 - 8 ulps on 5 walls ). slanted face: outside DIST_EPSILON, a hull inside that shell
-		   wedges / flips the server's end-pos stuck box ( aa_slanted ) */
+		   wedges / flips the server's end-pos stuck box ( aa_slanted ). slanted ps pins off act P's press from here ( aal_slant_lab 12-14,
+		   mirage + nuke 64 / 128t, f ~1 presses: park 0.05 / 0.03125 / 0.0125 / 0.004 = 360 / 196 / 218 / 184 real pins ) */
 		const bool axial  = !aa_slanted( n );
 		const bool tb_pt  = p.aa_kind == air_align_tb_head || p.aa_kind == air_align_tb_feet || p.aa_kind == air_align_tb_rise;
 		const float u     = es_ulp( std::fabsf( n.m_x ) > 0.5f ? org.m_x : org.m_y );
@@ -642,38 +643,62 @@ void n_movement::impl_t::air_align( c_user_cmd* cmd )
 		}
 	}
 
-	/* flown first: lands = hands off, closing past half the standoff = brake on the normal ( why=v ) */
-	char why = '-';
-	s_bounds_next = g_prediction.m_real_max_speed;
-	c_user_cmd probe = out;
-	pred_simulate( &probe );
+	/* slanted ps ( aal_slant_lab 12-14, 572 real diagonal seams mirage / nuke, 64 + 128t ): the crossing tick pins off a press sized to the gap
+	   ( dx = f x gap, windows at f 1 .. 1.2 and 2 .. 4 ). no press / AA's 9 wish: 2 pins, these 11: 601 ( oracle 614 ). flown, first pin
+	   ( airborne, vz = pin, xy >= 1: lumia's; xy 0 = an allsolid wedge, TryPlayerMove zeroed the velocity ) is sent */
 	const points_check_t& pt = m_bounce_points_check[ best.i ];
-	const bool gnd           = ( local->get_flags( ) & fl_onground ) != 0 || local->get_move_type( ) != e_move_types::move_type_walk;
-	const float ge           = es_hull_gap( local->get_origin( ), n, best.d, mins, maxs );
-	/* a pj point's landing on its lip top IS the pj: that cmd is sent as planned. a tb rise's fall plan lands as planned on the floor: its
-	   press holds the closing into the takeoff ( twin: you pressing on that tick instead = 2146 / 2304 rows hit the face ) */
-	/* lip = grounded 0..2u over the dot: CategorizePosition's 2u probe grounds without moving the feet ( log 11-29 mirage pj -177.97: END -175.9
-	   read "land", released, tb's park ducked that cmd ( feet +9 ) = no landing, then a head seam bounce, 4 / 6 runs ) */
-	const float lz  = local->get_origin( ).m_z - pt.pos.m_z;
-	const bool lip  = gnd && pt.aa_kind == air_align_pj && lz > -0.05f && lz < 2.f;
-	const bool keep = gnd && best.fall && ge > 0.f && local->get_move_type( ) == e_move_types::move_type_walk;
-	g_prediction.restore_entity_to_predicted_frame( frame );
-	if ( gnd && !lip && !keep )
-		return release( "land" );
-	if ( lip )
-		why = 'j';
-	else if ( ge < best.gap && ge < best.lo + 0.5f * ( best.h - best.lo ) ) {
-		out = steer( 0.f );
-		why = 'v';
-	} else if ( keep )
-		why = 'l';
+	const bool slant_ps      = pt.aa_kind == air_align_ps && aa_slanted( n );
+	bool pin_p               = false;
+	if ( slant_ps && best.kc >= 0 && best.kc <= 1 && best.gap > 0.f )
+		for ( const float f : { 1.f, 0.97f, 1.03f, 1.07f, 1.12f, 1.2f, 1.6f, 2.f, 2.5f, 3.f, 3.5f } ) {
+			c_user_cmd c  = press( f * best.gap / ipt );
+			s_bounds_next = g_prediction.m_real_max_speed;
+			pred_simulate( &c );
+			pin_p = !( local->get_flags( ) & fl_onground ) && local->get_move_type( ) == e_move_types::move_type_walk &&
+			        std::fabsf( local->get_velocity( ).m_z - pin ) < 1e-3f && local->get_velocity( ).length_2d( ) >= 1.f;
+			g_prediction.restore_entity_to_predicted_frame( frame );
+			if ( pin_p ) {
+				best.act = 'P';
+				best.v   = f * best.gap / ipt;
+				out      = press( best.v );
+				break;
+			}
+		}
+
+	/* flown first: lands = hands off, closing past half the standoff = brake on the normal ( why=v ) */
+	char why = pin_p ? 'p' : '-';
+	if ( !pin_p ) {
+		s_bounds_next = g_prediction.m_real_max_speed;
+		c_user_cmd probe = out;
+		pred_simulate( &probe );
+		const bool gnd           = ( local->get_flags( ) & fl_onground ) != 0 || local->get_move_type( ) != e_move_types::move_type_walk;
+		const float ge           = es_hull_gap( local->get_origin( ), n, best.d, mins, maxs );
+		/* a pj point's landing on its lip top IS the pj: that cmd is sent as planned. a tb rise's fall plan lands as planned on the floor: its
+		   press holds the closing into the takeoff ( twin: you pressing on that tick instead = 2146 / 2304 rows hit the face ) */
+		/* lip = grounded 0..2u over the dot: CategorizePosition's 2u probe grounds without moving the feet ( log 11-29 mirage pj -177.97: END -175.9
+		   read "land", released, tb's park ducked that cmd ( feet +9 ) = no landing, then a head seam bounce, 4 / 6 runs ) */
+		const float lz  = local->get_origin( ).m_z - pt.pos.m_z;
+		const bool lip  = gnd && pt.aa_kind == air_align_pj && lz > -0.05f && lz < 2.f;
+		const bool keep = gnd && best.fall && ge > 0.f && local->get_move_type( ) == e_move_types::move_type_walk;
+		g_prediction.restore_entity_to_predicted_frame( frame );
+		if ( gnd && !lip && !keep )
+			return release( "land" );
+		if ( lip )
+			why = 'j';
+		else if ( ge < best.gap && ge < best.lo + 0.5f * ( best.h - best.lo ) ) {
+			out = steer( 0.f );
+			why = 'v';
+		} else if ( keep )
+			why = 'l';
+	}
 
 	cmd->m_forward_move = out.m_forward_move;
 	cmd->m_side_move    = out.m_side_move;
 	cmd->m_buttons      = out.m_buttons;
 	g_air_align_owns    = true;
-	/* a fall plan's park holds ~40 ticks to the takeoff, tb takes the last ulps there: auto align's contact seek would only shove it in */
-	g_air_align_aa_off  = pt.aa_kind == air_align_pj || best.fall || best.gap > 2.f * best.h || std::fabsf( best.v_old ) > 1.f;
+	/* a fall plan's park holds ~40 ticks to the takeoff, tb takes the last ulps there: auto align's contact seek would only shove it in. slanted
+	   ps: act P pins it, AA's seek shoves the gap the press is sized off */
+	g_air_align_aa_off  = pt.aa_kind == air_align_pj || best.fall || slant_ps || best.gap > 2.f * best.h || std::fabsf( best.v_old ) > 1.f;
 	if ( !s_own )
 		s_close0 = best.v_old;
 	s_own               = true;
