@@ -1223,10 +1223,9 @@ static bool pm_point_unusable( const c_vector& p )
    overflows it and the walk quits early: de_nuke gave 3016 of its 6579 brushes ( offline sim of the same walk matches the log ).
    330 installed csgo / tf2 / css maps: 64 lose brushes as one box, 2048u tiles lose none, worst ring peak 524 ( tools/pf_map_tiles_check.py ).
    ponytail: fixed grid, halve k_pm_tile if a map ever fails that check */
-static void pm_build( )
+template < class F >
+static void pm_each_brush( F&& f ) /* f( planes, count ) false = stop */
 {
-	s_pm.seams.clear( );
-	s_pm.brushes = 0;
 	std::vector< unsigned int > ids;
 	int max_sides = 6;
 	bool fault    = false;
@@ -1261,14 +1260,23 @@ static void pm_build( )
 		planes.resize( static_cast< size_t >( ns ) );
 		for ( int i = 0; i < ns; ++i )
 			planes[ i ] = { sides[ i ].m_plane.m_normal.m_x, sides[ i ].m_plane.m_normal.m_y, sides[ i ].m_plane.m_normal.m_z, sides[ i ].m_plane.m_distance };
-		++s_pm.brushes;
-		n_pm::brush_seams( planes.data( ), ns, s_pm.seams );
-		if ( s_pm.seams.size( ) > 400000 )
+		if ( !f( planes.data( ), ns ) )
 			break;
 	}
-	n_pm::merge( s_pm.seams );
 	if ( fault )
 		botox_dbg_log( "[pmap] GetBrushesInAABB faulted, slot / signature wrong on this build" );
+}
+
+static void pm_build( )
+{
+	s_pm.seams.clear( );
+	s_pm.brushes = 0;
+	pm_each_brush( []( const n_pm::plane_t* p, int n ) {
+		++s_pm.brushes;
+		n_pm::brush_seams( p, n, s_pm.seams );
+		return s_pm.seams.size( ) <= 400000;
+	} );
+	n_pm::merge( s_pm.seams );
 }
 
 /* a surf rides a brush top with the wall carrying on above it; startsolid = another brush in front, not this wall.
@@ -1656,6 +1664,90 @@ static void pm_add_segs( const std::vector< c_vector >& lines, ImU32 base, float
 	}
 }
 
+static void pm_draw( const std::vector< pm_seg_t >& segs, float width )
+{
+	if ( segs.empty( ) )
+		return;
+	g_render.m_draw_data.emplace_back( e_draw_type::draw_type_callback, std::make_any< callback_draw_object_t >( callback_draw_object_t{ [ segs, width ]( ImDrawList* dl ) {
+										   for ( const pm_seg_t& s : segs )
+											   dl->AddLine( s.a, s.b, s.col, width );
+									   } } ) );
+}
+
+/* ---- edge glide "show lines": level top edges of slanted brush faces a hull can come down on. same scan flown on 11 real maps by the
+   edge glide solver itself: tools/wc_engine/ls_lines.cpp. built once a map, traces spread over frames.
+   ponytail: world brushes only. props and displacements have no planes to ask for, they need a trace grid */
+static struct {
+	std::vector< n_pm::seam_t > lips;
+	std::vector< c_vector > lines;
+	size_t at    = 0;
+	bool built   = false;
+	int traces   = 0;
+	long long us = 0;
+} s_gl;
+
+static bool gl_drop( float x, float y, float z_hi, float z_lo, float nx, float ny, float nz )
+{
+	++s_gl.traces;
+	n_tb::c_trace_filter_tb_world_props flt( g_ctx.m_local );
+	trace_t tr;
+	ray_t ray( c_vector( x, y, z_hi ), c_vector( x, y, z_lo ), c_vector( -16.f, -16.f, 0.f ), c_vector( 16.f, 16.f, 54.f ) );
+	g_interfaces.m_engine_trace->trace_ray( ray, mask_playersolid, &flt, &tr );
+	const c_vector& n = tr.m_plane.m_normal;
+	return !tr.m_start_solid && tr.m_fraction < 1.f && !botox_is_ladder_trace( tr ) && n.m_x * nx + n.m_y * ny + n.m_z * nz > 0.9995f;
+}
+
+static void gl_scan( )
+{
+	const long long t0 = n_tick::qpc_now( );
+	const auto us      = [ & ]( ) { return ( n_tick::qpc_now( ) - t0 ) * 1000000ll / n_tick::qpc_freq( ); };
+	if ( !s_gl.built ) {
+		if ( !g_ctx.m_local->is_alive( ) ) /* the sky + outside gates ask from your own spot */
+			return;
+		s_gl       = { };
+		s_gl.built = true;
+		pm_validate_outside( g_ctx.m_local->get_origin( ) + c_vector( 0.f, 0.f, 40.f ) );
+		pm_each_brush( []( const n_pm::plane_t* p, int n ) {
+			n_pm::seam_t s;
+			for ( int i = 0; i < n; ++i )
+				if ( n_pm::slope_lip( p, n, i, s ) )
+					s_gl.lips.push_back( s );
+			return true;
+		} );
+		n_pm::merge( s_gl.lips );
+		if ( const int sky = pm_sky_area( ); sky >= 0 )
+			std::erase_if( s_gl.lips, [ & ]( const n_pm::seam_t& s ) { return pm_seam_in_sky( s, sky ); } );
+		s_gl.us = us( );
+		botox_dbg_log( "LSURF: lines: %d slanted lip(s) in %lld us", static_cast< int >( s_gl.lips.size( ) ), s_gl.us );
+		return;
+	}
+	if ( s_gl.at >= s_gl.lips.size( ) )
+		return;
+	while ( s_gl.at < s_gl.lips.size( ) && us( ) < 1000 ) {
+		const n_pm::seam_t& s = s_gl.lips[ s_gl.at++ ];
+		n_pm::glide_runs( s, gl_drop, [ & ]( float a, float b ) {
+			if ( pm_point_unusable( pm_at( s, 0.5f * ( a + b ) ) + c_vector( s.nx, s.ny, 0.f ) * 26.f + c_vector( 0.f, 0.f, 36.f ) ) )
+				return;
+			s_gl.lines.push_back( pm_at( s, a ) );
+			s_gl.lines.push_back( pm_at( s, b ) );
+		} );
+	}
+	s_gl.us += us( );
+	if ( s_gl.at >= s_gl.lips.size( ) )
+		botox_dbg_log( "LSURF: lines: done, %d line(s), %d traces, %lld us", static_cast< int >( s_gl.lines.size( ) / 2 ), s_gl.traces, s_gl.us );
+}
+
+void les_surf_lines_render( )
+{
+	if ( !GET_VARIABLE( g_variables.m_les_surf, bool ) || !GET_VARIABLE( g_variables.m_les_surf_lines, bool ) || !g_ctx.m_local ||
+	     !g_interfaces.m_engine_client->is_in_game( ) )
+		return;
+	gl_scan( );
+	std::vector< pm_seg_t > segs;
+	pm_add_segs( s_gl.lines, GET_VARIABLE( g_variables.m_les_surf_visualize_color, c_color ).get_u32( ), 0.f, segs );
+	pm_draw( segs, 2.f );
+}
+
 static void pm_render( const std::vector< c_vector >& finder_lines = { } )
 {
 	std::vector< pm_seg_t > segs;
@@ -1665,12 +1757,7 @@ static void pm_render( const std::vector< c_vector >& finder_lines = { } )
 			pm_add_segs( s_pm_lines[ k ], k_pm_col[ k ], GET_VARIABLE( g_variables.m_pixel_finder_map_max_dist, float ), segs );
 	if ( !finder_lines.empty( ) )
 		pm_add_segs( finder_lines, GET_VARIABLE( g_variables.m_point_clr_pf_ps, c_color ).get_u32( ), 0.f, segs, false );
-	if ( segs.empty( ) )
-		return;
-	g_render.m_draw_data.emplace_back( e_draw_type::draw_type_callback, std::make_any< callback_draw_object_t >( callback_draw_object_t{ [ segs ]( ImDrawList* dl ) {
-										   for ( const pm_seg_t& s : segs )
-											   dl->AddLine( s.a, s.b, s.col, 1.f );
-									   } } ) );
+	pm_draw( segs, 1.f );
 }
 
 void pf_map_scan_toggle( )
@@ -1697,6 +1784,7 @@ void n_movement::impl_t::on_level_init( )
 	StartPos = EndPos = c_vector( 0.f, 0.f, 0.f );
 	pm_abort( );
 	pm_clear_lines( );
+	s_gl      = { };
 	s_pm_done = s_pm_total = 0;
 	s_pf_scan         = { };
 	s_pf_catch        = { };

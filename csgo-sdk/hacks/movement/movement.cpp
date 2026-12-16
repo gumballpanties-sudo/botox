@@ -752,6 +752,7 @@ static void ps_line_project( const std::vector< c_vector >& pts, std::vector< st
 bool can = false;
 extern void edge_surf_render( );
 extern void les_surf_render( );
+extern void les_surf_lines_render( );
 void n_movement::impl_t::on_paint_traverse( )
 {
 	can = true;
@@ -768,6 +769,7 @@ void n_movement::impl_t::on_paint_traverse( )
 	g_wall_climb.render( );
 	edge_surf_render( );
 	les_surf_render( );
+	les_surf_lines_render( );
 
 	if ( GET_VARIABLE( g_variables.m_pixel_surf_line_render, bool ) && !m_pixelsurf_data.m_trajectory_segments.empty( ) ) {
 		const bool is_pixelsurf_active = m_pixelsurf_data.m_predicted_succesful || m_pixelsurf_data.m_pin_detected;

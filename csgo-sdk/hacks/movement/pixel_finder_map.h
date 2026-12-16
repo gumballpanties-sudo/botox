@@ -194,4 +194,116 @@ namespace n_pm
 		const float ex = s.ax + dx * t - x, ey = s.ay + dy * t - y;
 		return ex * ex + ey * ey;
 	}
+
+	/* ---- edge glide lines: slanted faces les_surf.cpp rides ( k_surf_nz_min / max there ) ---- */
+	constexpr float k_glide_nz_min = 0.2f, k_glide_nz_max = 0.7f;
+	constexpr float k_glide_min_rise = 4.f, k_glide_show = 2.f; /* 1u lets 2 floors through, 3u loses real spots */
+	constexpr float k_glide_min_len  = 48.f; /* 32u stubs: solver catches 1 fall in 3, ride over in 0.2 s */
+
+	inline float seam_nz( const seam_t& s ) { return s.lean / std::sqrt( 1.f + s.lean * s.lean ); }
+
+	/* level top edge of one slanted face: the face cut out of its plane by every other side. x = level, y = up the slope */
+	inline bool slope_lip( const plane_t* p, int count, int face, seam_t& out )
+	{
+		if ( face < 0 || face >= count )
+			return false;
+		const plane_t& w = p[ face ];
+		if ( !( w.nz > k_glide_nz_min && w.nz < k_glide_nz_max ) )
+			return false;
+		struct pt_t {
+			double x, y;
+		};
+		const double nh = std::sqrt( double( w.nx ) * w.nx + double( w.ny ) * w.ny );
+		const double ux = w.ny / nh, uy = -w.nx / nh; /* a -> b the way merge( ) wants */
+		const double vx = -w.nx * w.nz / nh, vy = -w.ny * w.nz / nh, vz = nh;
+		const double cx = double( w.nx ) * w.d, cy = double( w.ny ) * w.d, cz = double( w.nz ) * w.d;
+		constexpr double k_far = 100000.0;
+		std::vector< pt_t > poly{ { -k_far, -k_far }, { k_far, -k_far }, { k_far, k_far }, { -k_far, k_far } }, cut;
+		for ( int i = 0; i < count && poly.size( ) >= 3; ++i ) {
+			const plane_t& m = p[ i ];
+			const double a = m.nx * ux + m.ny * uy, b = m.nx * vx + m.ny * vy + m.nz * vz;
+			if ( i == face || std::fabs( a ) + std::fabs( b ) < 1e-5 )
+				continue;
+			const double c = m.nx * cx + m.ny * cy + m.nz * cz - m.d;
+			cut.clear( );
+			for ( size_t k = 0; k < poly.size( ); ++k ) {
+				const pt_t &q = poly[ k ], &r = poly[ ( k + 1 ) % poly.size( ) ];
+				const double dq = c + a * q.x + b * q.y, dr = c + a * r.x + b * r.y;
+				if ( dq <= 1e-3 )
+					cut.push_back( q );
+				if ( ( dq <= 1e-3 ) != ( dr <= 1e-3 ) ) {
+					const double t = ( dq - 1e-3 ) / ( dq - dr );
+					cut.push_back( { q.x + t * ( r.x - q.x ), q.y + t * ( r.y - q.y ) } );
+				}
+			}
+			poly.swap( cut );
+		}
+		if ( poly.size( ) < 3 )
+			return false;
+		double lo = poly[ 0 ].y, hi = lo;
+		for ( const pt_t& q : poly ) {
+			lo = ( std::min )( lo, q.y );
+			hi = ( std::max )( hi, q.y );
+		}
+		double s0 = 1e9, s1 = -1e9;
+		for ( const pt_t& q : poly )
+			if ( ( hi - q.y ) * vz < 0.05 ) {
+				s0 = ( std::min )( s0, q.x );
+				s1 = ( std::max )( s1, q.x );
+			}
+		if ( ( hi - lo ) * vz < k_glide_min_rise || s1 - s0 < k_min_len || s1 - s0 > k_max_len )
+			return false;
+		const double px = cx + vx * hi, py = cy + vy * hi;
+		out.nx   = static_cast< float >( w.nx / nh );
+		out.ny   = static_cast< float >( w.ny / nh );
+		out.lean = static_cast< float >( w.nz / nh );
+		out.z    = static_cast< float >( cz + vz * hi );
+		out.ax   = static_cast< float >( px + ux * s0 );
+		out.ay   = static_cast< float >( py + uy * s0 );
+		out.bx   = static_cast< float >( px + ux * s1 );
+		out.by   = static_cast< float >( py + uy * s1 );
+		return true;
+	}
+
+	/* stretches of 0..len where open( s ) holds, ends bisected */
+	template < class F, class E >
+	inline void open_runs( float len, float step, float min_len, F&& open, E&& emit )
+	{
+		float from = -1.f, last = 0.f;
+		for ( float s = 0.f;; s = ( std::min )( s + step, len ) ) {
+			const bool ok = open( s );
+			if ( ok && from < 0.f )
+				from = s <= 0.f ? 0.f : refine_edge( s, last, 6, open );
+			else if ( !ok && from >= 0.f ) {
+				const float e = refine_edge( last, s, 6, open );
+				if ( e - from >= min_len )
+					emit( from, e );
+				from = -1.f;
+			}
+			last = s;
+			if ( s >= len )
+				break;
+		}
+		if ( from >= 0.f && len - from >= min_len )
+			emit( from, len );
+	}
+
+	/* drop( x, y, z_hi, z_lo, nx, ny, nz ): does a ducked hull let down there land on this very face. hull is 32 wide.
+	   asked at the lip and k_glide_show down the slope: less showing over a floor = you land on the floor */
+	template < class D, class E >
+	inline void glide_runs( const seam_t& s, D&& drop, E&& emit )
+	{
+		const float len = s.len( ), nz = seam_nz( s ), nh = std::sqrt( 1.f - nz * nz );
+		if ( len < k_glide_min_len )
+			return;
+		const float out = 16.f * ( std::fabs( s.nx ) + std::fabs( s.ny ) ) + 0.3f;
+		const float tx = ( s.bx - s.ax ) / len, ty = ( s.by - s.ay ) / len;
+		open_runs(
+			len, 8.f, k_glide_min_len,
+			[ & ]( float a ) {
+				const auto at = [ & ]( float o ) { return drop( s.ax + tx * a + s.nx * o, s.ay + ty * a + s.ny * o, s.z + 20.f, s.z - 12.f, s.nx * nh, s.ny * nh, nz ); };
+				return at( out ) && at( out + k_glide_show * s.lean );
+			},
+			[ & ]( float a, float b ) { emit( a / len, b / len ); } );
+	}
 }

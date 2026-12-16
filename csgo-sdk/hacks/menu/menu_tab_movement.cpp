@@ -713,6 +713,7 @@ void n_menu::impl_t::tab_movement( )
 						ImGui::Checkbox( "auto crouch##lsurfcrouch", &GET_VARIABLE( g_variables.m_les_surf_auto_crouch, bool ) );
 						ImGui::SliderFloat( "scan range##lsurfrange", &GET_VARIABLE( g_variables.m_les_surf_range, float ), 32.f, 384.f, "%.0f u" );
 						ImGui::Checkbox( "visualize##lsurfviz", &GET_VARIABLE( g_variables.m_les_surf_visualize, bool ) );
+						ImGui::Checkbox( "show lines##lsurflines", &GET_VARIABLE( g_variables.m_les_surf_lines, bool ) );
 						ImGui::ColorEdit4( "visualize color##lsurfvizcolor", &GET_VARIABLE( g_variables.m_les_surf_visualize_color, c_color ),
 						                   color_picker_alpha_flags );
 					},

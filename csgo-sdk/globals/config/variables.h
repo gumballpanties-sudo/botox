@@ -1531,6 +1531,7 @@ namespace n_variables
 		ADD_VARIABLE( bool, m_les_surf_auto_crouch, true );
 		ADD_VARIABLE( float, m_les_surf_range, 160.f );
 		ADD_VARIABLE( bool, m_les_surf_visualize, false );
+		ADD_VARIABLE( bool, m_les_surf_lines, false );
 		ADD_VARIABLE( c_color, m_les_surf_visualize_color, c_color( 140, 220, 255, 255 ) );
 		ADD_VARIABLE( bool, m_fix_air_stucks, false );
 
