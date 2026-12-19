@@ -63,7 +63,7 @@ bool g_air_stuck_owns_cmd = false;
 bool g_air_stuck_holding = false;
 /* 11-17: duck latch let go after a crouched ride ( surf end / end wall hang ) = PRE keeps the crouch where the latch forced it */
 static bool s_ps_keep_duck = false;
-/* last tick run_detections saw a performed eb / edge surf / pixel surf; units_track voids a jump that holds one */
+/* last tick run_detections saw a performed eb / edge surf / edge glide / pixel surf; units_track voids a jump that holds one */
 static int s_units_trick_tick = INT_MIN;
 
 bool g_air_stuck_owned_prev_tick = false;
@@ -5179,6 +5179,14 @@ void n_movement::impl_t::run_detections( )
 	static int prev_tick = 0;
 	const bool prev_ok = prev_air && prev_tick == current_tick - 1;
 
+	/* edge glide: last cmd was its own and the slope / lip carried it ( free fall = prev_vz - 2g ). its solve ran in PRE, so
+	   g_les_surf_owns is THIS cmd: remember it for the next START. performed = held level, the solver's own pin band */
+	static int ls_cmd   = -1;
+	const int cmd_num   = g_ctx.m_cmd ? g_ctx.m_cmd->m_command_number : -1;
+	const bool ls_touch = air && prev_ok && ls_cmd >= 0 && ls_cmd == cmd_num - 1 && vz > prev_vz - g;
+	const bool ls_phys  = ls_touch && vz >= -g - 6.f && vz <= 35.f;
+	ls_cmd              = g_les_surf_owns ? cmd_num : -1;
+
 	/* physical bug: lip reflect zeroes vz, FinishGravity leaves -g, xy kept. START before it airborne + falling ( a grounded start = landing,
 	   never an eb; rising = seam / ceiling clip ). candidate = bug in cmd current-1, confirmed next start if airborne and falling again */
 	int phys_bug_tick = 0;
@@ -5187,8 +5195,8 @@ void n_movement::impl_t::run_detections( )
 		static float cand_vz = 0.f;
 		static int cand_tick = 0;
 
-		/* an edge surf pin prints "edgesurfed" below, never an edgebug too */
-		const bool tb = states.m_texture_bug_now || m_pixelsurf_data.m_start_pin_kind == 2 ||
+		/* an edge surf pin / edge glide catch prints its own line below, never an edgebug too */
+		const bool tb = ls_touch || states.m_texture_bug_now || m_pixelsurf_data.m_start_pin_kind == 2 ||
 		                ( g_ctx.m_cmd && g_edge_surf_pin_cmd >= 0 && g_edge_surf_pin_cmd == g_ctx.m_cmd->m_command_number - 1 );
 		const bool ps = m_pixelsurf_data.m_ps_hold;
 		m_pixelsurf_data.m_ps_hold = false;
@@ -5290,11 +5298,15 @@ void n_movement::impl_t::run_detections( )
 			points_on_trick( e_points_trick::edge_surf_ride );
 	}
 
-	const bool tb_phys = states.m_texture_bug_surf && prev_ok && prev_vz < 0.f && !es_phys;
+	const bool tb_phys = states.m_texture_bug_surf && prev_ok && prev_vz < 0.f && !es_phys && !ls_phys;
 	static int tb_off = INT_MAX;
 	if ( detect( tb_phys, tb_off, e_detection_types::detect_tb, CHAT_TOKEN_TEXTUREBUG, e_points_trick::texture_bug, e_points_trick::texture_bug_ride ) )
 		botox_dbg_log( "TBC: tb kind=%d hit=%d prev_vz=%.2f xy=%.1f tick=%d", m_pixelsurf_data.m_start_pin_kind, g_texturebug.m_hit ? 1 : 0, prev_vz,
 		               speed, current_tick );
+
+	static int ls_off = INT_MAX;
+	if ( detect( ls_phys, ls_off, e_detection_types::detect_ls, CHAT_TOKEN_EDGEGLIDE, e_points_trick::edge_glide, e_points_trick::edge_glide_ride ) )
+		botox_dbg_log( "TBC: ls xy=%.1f vz=%.3f tick=%d", speed, vz, current_tick );
 
 	const bool as_phys = g_air_stuck_noclip_active ? start.m_move_type == move_type_noclip
 	                                               : pinned && start.m_velocity.m_x == 0.f && start.m_velocity.m_y == 0.f;
@@ -5302,8 +5314,8 @@ void n_movement::impl_t::run_detections( )
 	if ( detect( as_phys, as_off, e_detection_types::detect_as, CHAT_TOKEN_AIRSTUCK, e_points_trick::air_stuck, e_points_trick::air_stuck_ride ) )
 		botox_dbg_log( "TBC: as noclip=%d vz=%.3f tick=%d", g_air_stuck_noclip_active ? 1 : 0, vz, current_tick );
 
-	const bool ps_phys = pinned && prev_pinned && speed > 0.f && !as_phys && !states.m_texture_bug_surf && m_pixelsurf_data.m_start_pin_kind != 2 && !es_phys;
-	if ( es_phys || ps_phys )
+	const bool ps_phys = pinned && prev_pinned && speed > 0.f && !as_phys && !states.m_texture_bug_surf && m_pixelsurf_data.m_start_pin_kind != 2 && !es_phys && !ls_phys;
+	if ( es_phys || ls_phys || ps_phys )
 		s_units_trick_tick = current_tick;
 	static int ps_off = INT_MAX;
 	if ( detect( ps_phys, ps_off, e_detection_types::detect_ps, CHAT_TOKEN_PIXELSURF, e_points_trick::pixel_surf, e_points_trick::pixel_surf_ride ) ) {
@@ -5532,7 +5544,7 @@ void n_movement::impl_t::jump_stats( )
 
 /* grimv5 units indicator: takeoff = last grounded origin ( or first air tick when no takeoff was seen, ladder exit ),
    units = 2d dist + 32. no height gate; vertical option only adds the z diff text.
-   void: a jump holding a performed eb / edge surf / pixel surf ( run_detections, s_units_trick_tick ) never shows.
+   void: a jump holding a performed eb / edge surf / edge glide / pixel surf ( run_detections, s_units_trick_tick ) never shows.
    a landing waits k_confirm ticks before it shows: an eb straight into the ground is confirmed up to 2 ticks late */
 void n_movement::impl_t::units_track( )
 {

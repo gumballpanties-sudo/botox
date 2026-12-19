@@ -93,6 +93,7 @@ enum e_detection_types {
 	detect_ps,
 	detect_wc,
 	detect_es,
+	detect_ls,
 	detect_max
 };
 

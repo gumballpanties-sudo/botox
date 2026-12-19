@@ -1737,7 +1737,7 @@ void n_menu::impl_t::tab_movement( )
 					"detection settings",
 					[ & ]( ) {
 						ImGui::MultiCombo( "detections", GET_VARIABLE( g_variables.m_detection_types, std::vector< bool > ),
-					                       { "edgebug", "texturebug", "airstuck", "pixelsurf", "wallclimb", "edgesurf" },
+					                       { "edgebug", "texturebug", "airstuck", "pixelsurf", "wallclimb", "edgesurf", "edgeglide" },
 					                       GET_VARIABLE( g_variables.m_detection_types, std::vector< bool > ).size( ) );
 						ImGui::Checkbox( "stack edgebugs##detstack", &GET_VARIABLE( g_variables.m_detection_stack_eb, bool ) );
 

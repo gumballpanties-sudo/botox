@@ -334,8 +334,8 @@ void screen_blur_rects( ImDrawList* list, const screen_blur_batch_t& batch );
 
 enum class e_points_trick {
 	edge_bug, fireman, jump_bug, head_ceiling,
-	pixel_surf, texture_bug, air_stuck, wall_climb, edge_surf,
-	pixel_surf_ride, texture_bug_ride, air_stuck_ride, wall_climb_ride, edge_surf_ride
+	pixel_surf, texture_bug, air_stuck, wall_climb, edge_surf, edge_glide,
+	pixel_surf_ride, texture_bug_ride, air_stuck_ride, wall_climb_ride, edge_surf_ride, edge_glide_ride
 };
 void points_on_trick( e_points_trick trick );
 inline float g_trick_time = -1.f;
